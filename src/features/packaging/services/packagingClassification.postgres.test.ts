@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto"
 import { installFixtureProtections } from "../../../shared/test-utils/schemaFixture"
-import { join } from "node:path"
 import { createPackagingDatabase } from "../../../shared/test-utils/packagingDatabase"
 import { ownedPostgresEnabled, verifyOwnedPostgres } from "../../../shared/test-utils/ownedPostgres"
 const { Client } = require("pg")

@@ -81,7 +81,7 @@ async function bulkImport(req: Request, res: Response, next: NextFunction): Prom
     }
 }
 
-async function downloadTemplate(req: Request, res: Response, next: NextFunction): Promise<void> {
+async function downloadTemplate(_req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const buffer = await presentationService.buildPresentationImportTemplate()
         res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

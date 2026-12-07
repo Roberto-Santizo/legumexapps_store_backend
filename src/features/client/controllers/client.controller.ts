@@ -62,9 +62,17 @@ async function updateStatus(req: Request, res: Response, next: NextFunction): Pr
 }
 
 export const clientController = {
+    permanentlyDelete,
     index,
     show,
     store,
     update,
     updateStatus,
+}
+
+async function permanentlyDelete(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+        await clientService.permanentlyDelete(Number(req.params.id))
+        res.json({ message: req.t("success.permanently_deleted") })
+    } catch (error) { next(error) }
 }

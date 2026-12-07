@@ -7,6 +7,8 @@ import ProductVariant from "./ProductVariant.model";
 import ProductRawMaterial from "./ProductRawMaterial.model";
 import ProductIngredient from "./ProductIngredient.model";
 import ProductTranslation from "./ProductTranslation.model";
+import type { FulfillmentRoute } from "../constants/fulfillmentRoute.constant";
+import type { ProductSetupStatus } from "../constants/productSetup.constant";
 
 @Table({
     tableName: "products"
@@ -63,10 +65,27 @@ class Product extends BaseCatalogModel {
     declare imageUrl: string | null
 
     @Column({
-        type: DataType.DECIMAL(10, 4),
+        type: DataType.DECIMAL(24, 12),
         allowNull: true
     })
     declare additionalCostPerUnit: number | null
+
+    // Cómo se obtiene el producto, elegido al inicio del recorrido guiado: direct = PCT (se produce en línea y
+    // sale directo al contenedor), warehouse = desde bodega (PCS / PCI / mezcla, con reempaque). Es el valor
+    // inicial de la forma de surtido de sus SKU. null = producto anterior al recorrido.
+    @Column({
+        type: DataType.STRING(20),
+        allowNull: true
+    })
+    declare supplyRoute: FulfillmentRoute | null
+
+    // draft = recorrido sin terminar: no sale en los cotizadores. complete = terminado. null = producto anterior
+    // al recorrido (se trata como completo). Ver products_setupStatus_check.
+    @Column({
+        type: DataType.STRING(20),
+        allowNull: true
+    })
+    declare setupStatus: ProductSetupStatus | null
 
     @BelongsTo(() => SubCategory, "subCategoryId")
     declare parentSubCategory: SubCategory

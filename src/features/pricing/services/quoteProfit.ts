@@ -14,8 +14,14 @@ const GRAMS_PER_POUND = getUnitCatalogEntry("pound")!.baseFactor
 // Mismos decimales que cualquier monto del cotizador (MONEY_DECIMALS en money.util.ts).
 const PROFIT_PER_POUND_DECIMALS = 4
 
+// El precio final que ve el cliente va en centavos (decisión del dueño, 2026-11-30): se redondea una sola vez
+// a 2 decimales HACIA ARRIBA (nunca por debajo de costo + ganancia pedida; con ganancia 0, nunca bajo el costo)
+// y la ganancia absorbe ese redondeo (< 1 centavo), así costo + ganancia = precio exacto y la suma de las
+// líneas coincide con el total del pedido. Los costos siguen con 4 decimales.
+const FINAL_PRICE_DECIMALS = 2
+
 // Tope de negocio (USD por libra, 2026-10-28): atrapa errores de tecleo como 25 en lugar de 0.25.
-export const MAX_PROFIT_PER_POUND = 5
+const MAX_PROFIT_PER_POUND = 5
 
 export interface ProfitLineInput {
     // Costo total congelado de la línea (Quote.totalCost / CustomQuote.totalCost; DECIMAL llega como string).
@@ -55,17 +61,18 @@ function netPoundsOf(netWeightGrams: ProfitLineInput["netWeightGrams"], totalUni
     return grams.times(totalUnits).dividedBy(GRAMS_PER_POUND)
 }
 
-// Una línea: ganancia = monto por libra × libras netas (redondeada una vez a 4 decimales);
-// precio final = costo + ganancia.
+// Una línea: precio final = costo + monto por libra × libras netas, redondeado hacia arriba a centavos; la
+// ganancia es precio final − costo (supera a monto × libras en menos de un centavo).
 export function buildProfitLine(line: ProfitLineInput, profitPerPound: number | string): ProfitLine {
     const perPound = parseProfitPerPound(profitPerPound)
     const pounds = netPoundsOf(line.netWeightGrams, line.totalUnits)
-    const profitTotal = roundMoney(perPound.times(pounds))
+    const cost = toDecimal(roundMoney(toDecimal(line.totalCost)))
+    const finalPrice = cost.plus(perPound.times(pounds)).toDecimalPlaces(FINAL_PRICE_DECIMALS, Decimal.ROUND_UP)
     return {
         netPounds: pounds.toDecimalPlaces(6).toNumber(),
         profitPerPound: perPound.toNumber(),
-        profitTotal,
-        finalPrice: sumMoney([roundMoney(toDecimal(line.totalCost)), profitTotal]),
+        profitTotal: roundMoney(finalPrice.minus(cost)),
+        finalPrice: finalPrice.toNumber(),
     }
 }
 

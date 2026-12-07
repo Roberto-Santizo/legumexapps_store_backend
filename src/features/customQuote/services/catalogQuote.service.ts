@@ -7,9 +7,10 @@ import jwt from "jsonwebtoken"
 import { AppError } from "../../../shared/errors/AppError"
 import { ContentLanguage, pickTranslatedName } from "../../../shared/utils/translation.util"
 import { sumMoney, toDecimal } from "../../../shared/utils/money.util"
-import { buildCustomizableRawMaterials, buildUnitMaterialLine, buildIntermediateMaterialLine, buildPalletMaterialLine, buildPerWeightProcessingCostLines, assembleQuoteTotals } from "../../pricing/services/quoteCostLines"
+import { buildCustomizableRawMaterials, buildUnitMaterialLine, buildIntermediateMaterialLine, buildPalletMaterialLine, buildPerWeightProcessingCostLines, buildPerPalletCostLines, assembleQuoteTotals, assertQuoteUnitsFit } from "../../pricing/services/quoteCostLines"
 import { type GroupedMaterialRow } from "../../pricing/services/quoteMaterialSelection"
 import { representativeBreakdown } from "../../pricing/services/representativeQuoteView"
+import { buildFulfillmentCost } from "../../pricing/services/fulfillmentCost"
 import type Packaging from "../../packaging/models/Packaging.model"
 import CustomQuote from "../models/CustomQuote.model"
 import type { CatalogQuoteInput } from "../schemas/catalogQuote.schema"
@@ -25,7 +26,7 @@ const secret = () => { const value = process.env.JWT_SECRET; if (!value) return 
 
 function canonicalInput(input: CatalogQuoteInput): CatalogQuoteInput {
     return { ...(input.clientId !== undefined ? { clientId: input.clientId } : {}), configurationOrigin: "generic_configuration", palletKitSelections: [...(input.palletKitSelections ?? [])].map(row => ({ type: row.type, packagingId: row.packagingId })).sort((a, b) => a.type.localeCompare(b.type)), packagingSelections: [...(input.packagingSelections ?? [])].map(g => ({ groupId: g.groupId, optionIds: [...g.optionIds].sort((a,b)=>a-b) })).sort((a,b)=>a.groupId-b.groupId), categoryId: input.categoryId, subCategoryId: input.subCategoryId, configurationId: input.configurationId,
-        ingredientType: input.ingredientType, requestedPallets: input.requestedPallets,
+        ingredientType: input.ingredientType, requestedPallets: input.requestedPallets, deliveryTerm: input.deliveryTerm ?? "exw",
         rawMaterialMix: [...input.rawMaterialMix].sort((a, b) => a.rawMaterialId - b.rawMaterialId).map(row => ({ rawMaterialId: row.rawMaterialId, percentage: row.percentage })) }
 }
 
@@ -60,6 +61,7 @@ export async function calculateCatalogQuote(input: CatalogQuoteInput, language: 
     // Single: exactly one raw material at 100%. Blend: two or more of the same type.
     if (composition.mode === "single" ? input.rawMaterialMix.length !== 1 : input.rawMaterialMix.length < 2) return failure("composition_invalid")
     const totalUnits = input.requestedPallets * variant.boxesPerPallet * variant.bagsPerBox
+    assertQuoteUnitsFit(totalUnits)
     if (!Number.isSafeInteger(totalUnits) || totalUnits <= 0) return failure("quantity_invalid")
     const weight = Number(variant.sizePresentation.netWeightGrams)
     const rawMaterials = buildCustomizableRawMaterials(selected.map(raw => ({ rawMaterialId: raw.id, usedRawMaterial: raw })), input.rawMaterialMix, weight, totalUnits, language)
@@ -73,9 +75,18 @@ export async function calculateCatalogQuote(input: CatalogQuoteInput, language: 
     const kitLines = palletKit.map(({ material }) => buildPalletMaterialLine(material.id!, material, kitLabel, toDecimal(material.defaultQuantityValue).toString(), input.requestedPallets))
     const palletMaterials = [...configuredPalletMaterials, ...kitLines]
     const processingCosts = await buildPerWeightProcessingCostLines(weight, totalUnits, language, transaction)
-    const subtotals = { rawMaterialCost: sumMoney(rawMaterials.map(row => row.lineTotal)), ingredientCost: 0,
+    // Un producto nuevo no tiene SKU ni forma de surtido propia: sale desde bodega (con reempaque) si la mezcla
+    // lleva PCI; si todo se procesa en planta se cotiza como PCT, igual que antes.
+    const { fulfillment, repacking, repackingCost } = await buildFulfillmentCost({
+        hasImportedRawMaterial: selected.some(raw => raw.origin === "imported"),
+        presentationId: variant.presentationId, netWeightGrams: weight, totalUnits, transaction,
+    })
+    const deliveryTerm = input.deliveryTerm ?? "exw"
+    const palletCosts = await buildPerPalletCostLines(input.requestedPallets, deliveryTerm, language, transaction)
+    const palletCostTotal = sumMoney(palletCosts.map(line => line.lineTotal))
+    const subtotals = { palletCostTotal, rawMaterialCost: sumMoney(rawMaterials.map(row => row.lineTotal)), ingredientCost: 0,
         unitPackagingCost: sumMoney(unitMaterials.map(row => row.lineTotal)), intermediatePackagingCost: sumMoney(intermediateMaterials.map(row => row.lineTotal)),
-        processingCostTotal: sumMoney(processingCosts.map(row => row.lineTotal)), palletMaterialCost: sumMoney(palletMaterials.map(row => row.lineTotal)), transportCost: 0, adjustmentCost: 0 }
+        processingCostTotal: sumMoney([...processingCosts.map(row => row.lineTotal), repackingCost]), palletMaterialCost: sumMoney(palletMaterials.map(row => row.lineTotal)), transportCost: 0, adjustmentCost: 0 }
     const totals = await assembleQuoteTotals(subtotals, language, transaction)
     const { percentageCosts, percentageCostTotal, totalCost } = totals
     const blendName = `${language === "en" ? "CUSTOM" : "MEZCLA PERSONALIZADA"} ${input.ingredientType === "fruit" ? (language === "en" ? "FRUIT BLEND" : "DE FRUTAS") : input.ingredientType === "vegetable" ? (language === "en" ? "VEGETABLE BLEND" : "DE VEGETALES") : input.ingredientType === "pulp" ? (language === "en" ? "PULP BLEND" : "DE PULPAS") : (language === "en" ? "BLEND" : "DE MATERIAS PRIMAS")}`
@@ -109,10 +120,10 @@ export async function calculateCatalogQuote(input: CatalogQuoteInput, language: 
             ...palletKit.map(({ material, chosen }, index) => ({ sourceAssociationId: null, packagingId: material.id!, ...packagingNames(material), level: "pallet" as const, optionGroupId: null, optionGroup: kitLabel, selectionOrigin: chosen ? "customer" : "included",
                 quantityBasis: "per_pallet", quantityValue: Number(material.defaultQuantityValue), effectiveQuantity: toDecimal(kitLines[index].quantityPerPallet).times(input.requestedPallets).toNumber(), unitCost: kitLines[index].unitCost, lineTotal: kitLines[index].lineTotal })),
         ], quantity: { requestedPallets: input.requestedPallets, totalUnits, totalBoxes: input.requestedPallets * variant.boxesPerPallet, totalWeightGrams: toDecimal(weight).times(totalUnits).toString() },
-        costs: { currency: "USD", calculationPolicyVersion: "shared-v1", ...subtotals, percentageCostTotal, processingCosts, percentageCosts, totalCost } }
+        costs: { currency: "USD", calculationPolicyVersion: "shared-v1", ...subtotals, percentageCostTotal, processingCosts, palletCosts, deliveryTerm, fulfillment, repacking, percentageCosts, totalCost } }
     // Capture all offered packaging dependencies, not only the selected alternative.
     const version = digest({ snapshot, configuration: profile, palletKit: kit.map(part => ({ type: part.type, options: part.options.map(material => ({ id: material.id, cost: decimalString(material.unitCost), basis: material.defaultQuantityBasis, quantity: decimalString(material.defaultQuantityValue) })) })), rawDependencies: selected.map(raw => ({ id: raw.id, cost: decimalString(raw.costPerUnit), type: raw.ingredientType, factor: decimalString(raw.costUnit.baseFactor) })) })
-    const configuration = { subCategoryId: subCategory.id, presentationId: variant.presentationId, requestedPallets: input.requestedPallets, destinationId: null,
+    const configuration = { deliveryTerm, subCategoryId: subCategory.id, presentationId: variant.presentationId, requestedPallets: input.requestedPallets, destinationId: null,
         rawMaterialMix: input.rawMaterialMix, ingredients: [], pallet: { boxesPerPallet: variant.boxesPerPallet, bagsPerBox: variant.bagsPerBox, unitsPerIntermediatePackage: variant.unitsPerIntermediatePackage ?? null },
         packaging: {
             unit: snapshot.packaging.filter(row => row.level === "unit").map(row => ({ packagingOptionId: row.sourceAssociationId!, packagingId: row.packagingId, optionGroup: row.optionGroup, quantity: row.quantityValue, quantityBasis: row.quantityBasis })),
@@ -123,7 +134,7 @@ export async function calculateCatalogQuote(input: CatalogQuoteInput, language: 
         bagsPerBox: variant.bagsPerBox, unitsPerIntermediatePackage: variant.unitsPerIntermediatePackage ?? null,
         destinationId: null, productDisplayName, variantLabel, requestedPallets: input.requestedPallets, totalUnits, boxesPerPallet: variant.boxesPerPallet,
         ...subtotals, percentageCostTotal, totalCost, configuration,
-        breakdown: { production: { kind: "customizable" as const, boxesPerPallet: variant.boxesPerPallet, bagsPerBox: variant.bagsPerBox, netWeightGrams: weight }, order: undefined as QuoteOrderIdentity | undefined, rawMaterials, ingredients: [], unitMaterials, intermediateMaterials, palletMaterials, processingCosts, percentageCosts,
+        breakdown: { production: { kind: "customizable" as const, boxesPerPallet: variant.boxesPerPallet, bagsPerBox: variant.bagsPerBox, netWeightGrams: weight }, order: undefined as QuoteOrderIdentity | undefined, rawMaterials, ingredients: [], unitMaterials, intermediateMaterials, palletMaterials, processingCosts, palletCosts, deliveryTerm, fulfillment, repacking, percentageCosts,
             transport: { destinationId: null, displayName: language === "en" ? "No destination" : "Sin destino", baseCost: 0 }, adjustment: null, language } }
 }
 
@@ -144,6 +155,7 @@ function representativeResult(calculation: Calculation) {
         bagsPerBox: result.bagsPerBox, unitsPerIntermediatePackage: result.unitsPerIntermediatePackage, destinationId: result.destinationId,
         productDisplayName: result.productDisplayName, variantLabel: result.variantLabel, requestedPallets: result.requestedPallets, totalUnits: result.totalUnits, boxesPerPallet: result.boxesPerPallet,
         configuration: {
+            deliveryTerm: result.configuration.deliveryTerm,
             subCategoryId: result.configuration.subCategoryId, presentationId: result.configuration.presentationId, requestedPallets: result.configuration.requestedPallets,
             destinationId: result.configuration.destinationId, rawMaterialMix: result.configuration.rawMaterialMix, ingredients: result.configuration.ingredients,
             pallet: result.configuration.pallet, packaging: result.configuration.packaging,

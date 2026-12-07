@@ -1,8 +1,12 @@
+import { fitsScale } from "../../../shared/schemas/decimalInput.schema"
 import { z } from "zod"
+import { decimalInput } from "../../../shared/schemas/decimalInput.schema"
 
-export const packagingUnitCostSchema = z.number().nonnegative().max(999999.9999).multipleOf(0.000000000001)
-const volumeQuantitySchema = z.number().positive().max(99999999.99).multipleOf(0.01)
-export const DEFAULT_PACKAGING_VOLUME_LIMITS = { low: 5000, medium: 10000, high: 15000, fourth: 20000 } as const
+// También valida los costos YA GUARDADOS al cotizar (pricing/packagingVolumePricing.ts). El texto que no sobrevive
+// intacto la conversión llega como NaN (parseExactNumber) y se rechaza con su mensaje.
+export const packagingUnitCostSchema = decimalInput({ scale: 12, max: 999999.9999 })
+const volumeQuantitySchema = z.number().positive().max(99999999.99).multipleOf(0.01).refine(value => fitsScale(value, 2), { message: "errors.decimal_too_many_digits" })
+const DEFAULT_PACKAGING_VOLUME_LIMITS = { low: 5000, medium: 10000, high: 15000, fourth: 20000 } as const
 const LEGACY_MEDIUM_VOLUME_LIMIT = 25000
 
 export const packagingVolumePricingFields = {

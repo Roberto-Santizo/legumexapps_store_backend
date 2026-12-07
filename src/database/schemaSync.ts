@@ -1,8 +1,10 @@
 import { QueryTypes } from "sequelize"
 import type { Sequelize } from "sequelize-typescript"
 import { assertSchemaReady, SchemaCompatibilityError, type InspectionClient } from "./schemaReadiness"
+import { installPostgresComplements } from "./schemaCreation"
 
-/** Additive synchronization only. Existing definitions must already match the models. */
+/** Additive synchronization only: creates missing tables and safe new columns, installs missing CHECK,
+ *  functions and triggers, and replaces a CHECK whose definition changed. Never drops tables, columns or data. */
 export async function synchronizeSchema(db: Sequelize): Promise<void> {
     if (!db.modelManager.getModelsTopoSortedByForeignKey())
         throw new SchemaCompatibilityError("cyclic foreign keys cannot be synchronized safely")
@@ -39,11 +41,13 @@ export async function synchronizeSchema(db: Sequelize): Promise<void> {
             Object.defineProperty(view, "rawAttributes", { value: Object.fromEntries(attributes.filter(([, attr]) => fields.has(attr.field!))) })
             return view
         })
-        await assertSchemaReady(client, { modelManager: { models } } as Sequelize)
+        await assertSchemaReady(client, { modelManager: { models } } as Sequelize, { missingComplements: "allow" })
         // drop:false also disables changeColumn and foreign-key replacement in Sequelize 6.
         // Cyclic models are rejected above because their fallback forces alter:true.
         const options = { force: false, alter: { drop: false }, hooks: false, transaction }
         await db.sync(options)
+        // Instala lo que falta y reemplaza la CHECK con definición anterior; si los datos no la cumplen, todo se revierte.
+        await installPostgresComplements(db, transaction)
         await assertSchemaReady(client, db)
     })
 }

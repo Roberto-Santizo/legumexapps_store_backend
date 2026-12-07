@@ -112,7 +112,13 @@ it("keeps controllers and schemas independent of transport and persistence imple
     expect(offenders).toEqual([])
 })
 
- it("keeps inline callbacks out of feature route modules", () => {
+it("keeps schemas and constants independent of persistence models", () => {
+    const offenders = productionFiles.filter(entry => /\/(schemas|constants)\//.test(entry.file)
+        && imports(entry).some(target => /\/(models|base-model)\//.test(target))).map(entry => entry.file)
+    expect(offenders).toEqual([])
+})
+
+it("keeps inline callbacks out of feature route modules", () => {
     const offenders = productionFiles.filter(entry => {
         if (!/\/routes\//.test(entry.file)) return false
         let found = false

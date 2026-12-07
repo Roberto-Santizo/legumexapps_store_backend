@@ -1,4 +1,5 @@
 import { addImportValidation } from "../../../shared/utils/excelImport.util"
+import { parseExactNumber, zodIssueKey } from "../../../shared/utils/exactNumber.util"
 import type { ParsedWorkbook, ParsedRow, ParsedWorksheet } from "../../../shared/utils/parsedWorkbook"
 import { createHash } from "node:crypto"
 import { Transaction } from "sequelize"
@@ -156,7 +157,7 @@ function collectRowZodIssues(
     for (const issue of result.error.issues) {
         const field = issue.path.join(".") || "row"
         if (manuallyValidatedFields.has(field)) continue
-        issues.push({ row: rowNumber, field, key: `errors.zod.${issue.code}`, params: { defaultValue: issue.message } })
+        issues.push({ row: rowNumber, field, ...zodIssueKey(issue) })
     }
     return { issues }
 }
@@ -182,7 +183,7 @@ function processProductImportRow(
     const en = readTrimmedText(read("displayNameEn"))
     const { validated, issues } = collectRowZodIssues({
         subCategoryId, clientId, displayName: readTrimmedText(read("displayName")), isOrganic: false,
-        additionalCostPerUnit: isBlankCell(read("additionalCostPerUnit")) ? null : Number(read("additionalCostPerUnit")),
+        additionalCostPerUnit: isBlankCell(read("additionalCostPerUnit")) ? null : parseExactNumber(read("additionalCostPerUnit")),
         ...(en ? { translations: { en: { displayName: en } } } : {}),
     }, ctx.manuallyValidatedFields, rowNumber)
     ctx.rowIssues.push(...issues)
@@ -198,7 +199,7 @@ function processProductImportRow(
     })
     if (!parsed.success) for (const issue of parsed.error.issues) {
         if (issue.path[0] === "presentationId" && matches.length !== 1) continue
-        ctx.rowIssues.push({ row: rowNumber, field: issue.path.join("."), key: `errors.zod.${issue.code}`, params: { defaultValue: issue.message } })
+        ctx.rowIssues.push({ row: rowNumber, field: issue.path.join("."), ...zodIssueKey(issue) })
     }
     const sku = readTrimmedText(read("skuCode"))
     if (sku) {

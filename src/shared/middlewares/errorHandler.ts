@@ -49,7 +49,9 @@ export function errorHandler(error: unknown, req: Request, res: Response, _next:
             ? { ...error.params, resource: req.t(`resources.${resource}`, { defaultValue: resource }) }
             : error.params
         res.status(error.statusCode).json({ message: req.t(error.key, params),
-            ...(error.key.startsWith("errors.generic_packaging_") ? { code: error.key.slice(7), groupId: error.params?.groupId, groupName: error.params?.group } : {}) })
+            ...(error.key.startsWith("errors.generic_packaging_") ? { code: error.key.slice(7), groupId: error.params?.groupId, groupName: error.params?.group } : {}),
+            // El frontend pide confirmación y reenvía con confirmLargeChange en lugar de mostrar solo un error.
+            ...(error.key === "errors.transformation_rate_large_change" ? { code: "transformation_rate_large_change" } : {}) })
         return
     }
 
@@ -58,7 +60,8 @@ export function errorHandler(error: unknown, req: Request, res: Response, _next:
             message: req.t("errors.validation"),
             details: error.issues.map(issue => ({
                 path: issue.path.join("."),
-                message: req.t(`errors.zod.${issue.code}`, { defaultValue: issue.message })
+                // Un mensaje propio con clave i18n ("errors.…") se traduce tal cual; el resto usa el genérico por código.
+                message: issue.message.startsWith("errors.") ? req.t(issue.message) : req.t(`errors.zod.${issue.code}`, { defaultValue: issue.message })
             }))
         })
         return
@@ -92,6 +95,18 @@ export function errorHandler(error: unknown, req: Request, res: Response, _next:
         }
         if (constraint && keys[constraint]) {
             res.status(422).json({ message: req.t(keys[constraint]) })
+            return
+        }
+        // Regla CHECK o referencia de la base: decir cuál en vez de "Error interno" (p. ej. un esquema sin sincronizar
+        // que todavía no acepta la etapa del túnel). Solo el nombre de la regla, nunca valores ni SQL.
+        const code = (error.parent as Error & { code?: string }).code
+        const safeConstraint = constraint && /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(constraint) ? constraint : "—"
+        if (code === "23514") {
+            res.status(422).json({ message: req.t("errors.database_check_violation", { constraint: safeConstraint }) })
+            return
+        }
+        if (code === "23503") {
+            res.status(409).json({ message: req.t("errors.database_reference_violation", { constraint: safeConstraint }) })
             return
         }
     }

@@ -1,14 +1,23 @@
 jest.mock("../../../database/connection", () => ({ __esModule: true, default: { transaction: jest.fn(), query: jest.fn() } }))
+// El recálculo de transformaciones tiene sus propias pruebas; aquí solo se verifica cuándo se pide.
+jest.mock("./transformationHistory", () => ({ acquireTransformationWriteLock: jest.fn() }))
+jest.mock("./transformationRecalculation.service", () => ({ recalculateAffectedTransformations: jest.fn(async () => []), countTransformationsUsingTemplate: jest.fn(async () => 0) }))
 jest.mock("../models/LaborTemplate.model", () => ({ __esModule: true, default: { findByPk: jest.fn(), findOne: jest.fn(), create: jest.fn(), findAndCountAll: jest.fn(), findAll: jest.fn() } }))
-jest.mock("../models/LaborTemplateLine.model", () => ({ __esModule: true, default: { findOne: jest.fn(), create: jest.fn(), findAll: jest.fn() } }))
+jest.mock("../models/LaborTemplateLine.model", () => ({ __esModule: true, default: { findOne: jest.fn(), create: jest.fn(), findAll: jest.fn(), findByPk: jest.fn() } }))
 jest.mock("../models/LaborTemplatePosition.model", () => ({ __esModule: true, default: { destroy: jest.fn(), bulkCreate: jest.fn() } }))
 jest.mock("../models/LaborTemplateRevision.model", () => ({ __esModule: true, default: { create: jest.fn(), findOne: jest.fn(), findAll: jest.fn() } }))
+jest.mock("../models/TransformationConfiguration.model", () => ({ __esModule: true, default: { count: jest.fn() } }))
+jest.mock("../models/TransformationLineCapacity.model", () => ({ __esModule: true, default: { count: jest.fn() } }))
+jest.mock("../models/RepackingCapacity.model", () => ({ __esModule: true, default: { count: jest.fn() } }))
 
 import sequelize from "../../../database/connection"
 import LaborTemplate from "../models/LaborTemplate.model"
 import LaborTemplateLine from "../models/LaborTemplateLine.model"
 import LaborTemplatePosition from "../models/LaborTemplatePosition.model"
 import LaborTemplateRevision from "../models/LaborTemplateRevision.model"
+import TransformationConfiguration from "../models/TransformationConfiguration.model"
+import TransformationLineCapacity from "../models/TransformationLineCapacity.model"
+import RepackingCapacity from "../models/RepackingCapacity.model"
 import { laborTemplateService as service } from "./laborTemplate.service"
 import { getLaborReference } from "./laborTemplateReference"
 import type { SaveLaborTemplateInput } from "../schemas/laborTemplate.schema"
@@ -40,6 +49,7 @@ beforeEach(() => {
     mock(LaborTemplateLine.findOne).mockResolvedValue(null)
     mock(LaborTemplateLine.create).mockImplementation(async fields => ({ ...fields, id: 3 }))
     mock(LaborTemplateLine.findAll).mockResolvedValue([])
+    mock(LaborTemplate.findAll).mockResolvedValue([])
     mock(LaborTemplateRevision.create).mockImplementation(async fields => {
         snapshots.set(fields.revision, { ...structuredClone(fields), createdAt: new Date("2024-01-01T00:00:00Z") })
     })
@@ -110,6 +120,56 @@ test("reference catalog is merged with stored edits without duplicating lines", 
     expect(reference.lines[0].displayName).not.toBe("Changed")
 })
 
+// Formulario manual (2026-12-02): solo turno; la plantilla usa su propia línea (código y nombre de la plantilla).
+const manualBody = (shift: "AM" | "PM" = "PM") => {
+    const { lineCode: _lineCode, ...rest } = body()
+    return { ...rest, code: "MOD-NUEVA", displayName: "Lavado nuevo", shift }
+}
+
+test("a manual template with only a shift creates its own line with the template code, name and positions", async () => {
+    const result = await service.save(undefined, manualBody("PM"), 1)
+    expect(LaborTemplateLine.create).toHaveBeenCalledWith(expect.objectContaining({ code: "MOD-NUEVA", displayName: "Lavado nuevo", shift: "PM", plantName: reference.plantName,
+        positions: expect.arrayContaining([{ code: reference.example.positions[0].code, jobTitle: reference.example.positions[0].jobTitle }]), revision: 1 }), { transaction })
+    expect(result.shift).toBe("PM")
+    expect(result.line.positions).toHaveLength(43)
+})
+
+test("neither a line nor a shift is rejected; a code that is a catalog line is rejected", async () => {
+    const { lineCode: _lineCode, ...noLine } = body()
+    await expect(service.save(undefined, noLine, 1)).rejects.toBeDefined()
+    await expect(service.save(undefined, { ...manualBody(), code: reference.lines[0].code }, 1)).rejects.toMatchObject({ statusCode: 409, key: "errors.labor_template_line_code_taken" })
+    expect(LaborTemplate.create).not.toHaveBeenCalled()
+})
+
+test("a catalog line is kept when its shift matches; another shift moves the template to its own line", async () => {
+    const line = reference.lines.find(item => item.code === reference.example.lineCode)!
+    await service.save(undefined, { ...body(), shift: line.shift }, 1)
+    expect(LaborTemplateLine.create).toHaveBeenLastCalledWith(expect.objectContaining({ code: line.code }), { transaction })
+    mock(LaborTemplateLine.create).mockClear()
+    current = null
+    await service.save(undefined, { ...body(), shift: line.shift === "AM" ? "PM" : "AM" }, 1)
+    expect(LaborTemplateLine.create).toHaveBeenCalledWith(expect.objectContaining({ code: reference.example.code, shift: line.shift === "AM" ? "PM" : "AM" }), { transaction })
+})
+
+test("editing a manual template updates its own line, including a renamed code and shift", async () => {
+    await service.save(undefined, manualBody("AM"), 1)
+    const ownFields = { id: 3, code: "MOD-NUEVA", plantName: reference.plantName, shift: "AM", revision: 1, isActive: true, displayName: "Lavado nuevo", positions: [] }
+    const own = { ...ownFields, update: jest.fn(async (patch: Record<string, unknown>) => ({ ...ownFields, ...patch })) }
+    current!.lineId = 3
+    current!.code = "MOD-NUEVA"
+    mock(LaborTemplateLine.findByPk).mockResolvedValue(own)
+    await service.save(7, { ...manualBody("PM"), code: "MOD-RENOMBRADA", displayName: "Renombrada", expectedVersion: 1 }, 1)
+    expect(own.update).toHaveBeenCalledWith(expect.objectContaining({ code: "MOD-RENOMBRADA", displayName: "Renombrada", shift: "PM", revision: 2 }), { transaction })
+})
+
+test("own template lines are not offered in the line catalog", async () => {
+    mock(LaborTemplateLine.findAll).mockResolvedValue([{ code: "MOD-NUEVA", displayName: "Lavado nuevo", plantName: "P", shift: "AM", isActive: true, positions: [], revision: 1 }])
+    mock(LaborTemplate.findAll).mockResolvedValue([{ code: "MOD-NUEVA", line: { code: "MOD-NUEVA" } }])
+    const lines = await service.listLines()
+    expect(lines).toHaveLength(49)
+    expect(lines.some(line => line.code === "MOD-NUEVA")).toBe(false)
+})
+
 test("line changes require the expected version and preserve template calculations", async () => {
     const { revision, ...line } = reference.lines[0]
     const saved = await service.saveLine(line.code, { ...line, expectedVersion: revision })
@@ -151,4 +211,15 @@ test("New Year updates a new calculation without changing the saved revision", a
         expect(revised.calculation.calendarYear).toBe(2028)
         expect((await service.get(original.id, 1)).daysPerYear).toBe(365)
     } finally { jest.useRealTimers() }
+})
+
+test("template detail says how many active routes and throughputs use it, so renaming it is not silent", async () => {
+    await service.save(undefined, body(), 42)
+    mock(TransformationConfiguration.count).mockResolvedValue(2)
+    mock(TransformationLineCapacity.count).mockResolvedValue(3)
+    mock(RepackingCapacity.count).mockResolvedValue(1)
+    const detail = await service.get(7)
+    expect([detail.routeCount, detail.capacityCount]).toEqual([2, 4])
+    expect(mock(TransformationConfiguration.count).mock.calls[0][0].where.isActive).toBe(true)
+    expect(mock(TransformationLineCapacity.count).mock.calls[0][0].where).toEqual({ templateId: 7, isActive: true })
 })

@@ -1,4 +1,6 @@
 import z from "zod"
+import { DELIVERY_TERMS } from "../constants/deliveryTerm.constant"
+import { FULFILLMENT_ROUTES } from "../constants/fulfillmentRoute.constant"
 
 export const createProductVariantSchema = z.object({
     skuCode: z.string().trim().min(1).max(60),
@@ -10,6 +12,9 @@ export const createProductVariantSchema = z.object({
     bagsPerBox: z.number().int().positive(),
     unitsPerIntermediatePackage: z.number().int().positive().optional(),
     usesPalletKit: z.boolean().optional(),
+    // Forma de surtido por defecto; sin valor = direct (PCT) al crear y la actual al editar.
+    defaultDeliveryTerm: z.enum(DELIVERY_TERMS).optional(),
+    defaultFulfillmentRoute: z.enum(FULFILLMENT_ROUTES).optional(),
 })
 
 export const productVariantIdParamSchema = z.object({

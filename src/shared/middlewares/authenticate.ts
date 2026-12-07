@@ -28,7 +28,16 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
             return
         }
 
-        if (!req.app.locals.accountStatus || !await req.app.locals.accountStatus.isStaffActive(payload.sub)) {
+        // Si la base no responde se sigue negando el acceso, pero con 503 y no 401: un fallo pasajero de la base
+        // no es una sesión vencida y no debe sacar al usuario (el frontend cierra la sesión solo con 401).
+        let active: boolean
+        try {
+            active = !!req.app.locals.accountStatus && await req.app.locals.accountStatus.isStaffActive(payload.sub)
+        } catch {
+            next(new AppError(503, "errors.account_check_unavailable"))
+            return
+        }
+        if (!active) {
             next(new AppError(401, "errors.unauthenticated"))
             return
         }

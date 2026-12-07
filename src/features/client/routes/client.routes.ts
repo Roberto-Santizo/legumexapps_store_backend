@@ -1,3 +1,4 @@
+import { catalogIdParamSchema } from "../../../shared/schemas/catalogId.schema"
 import { Router } from "express"
 import { clientController } from "../controllers/client.controller"
 import { createClientSchema, updateClientSchema, updateClientStatusSchema, clientIdParamSchema, clientQuerySchema } from "../schemas/client.schema"
@@ -26,5 +27,7 @@ clientRouter.patch(
     validate(updateClientStatusSchema),
     clientController.updateStatus
 )
+
+clientRouter.delete("/:id/permanent", authorize("clients:delete"), validate(catalogIdParamSchema, "params"), clientController.permanentlyDelete)
 
 export default clientRouter

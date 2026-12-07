@@ -1,0 +1,8 @@
+{
+  "ignore": [
+    "src/**/*.test.ts",
+    "src/**/*.postgres.test.ts",
+    "src/**/__fixtures__/**",
+    "**/*.md"
+  ]
+}

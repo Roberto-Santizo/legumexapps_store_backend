@@ -25,7 +25,7 @@ jest.mock("../../destination/models/Destination.model", () => ({
 jest.mock("../models/Quote.model", () => ({
     __esModule: true,
     // Una línea con pedido se guarda en una transacción, bajo el bloqueo del pedido (probado en PostgreSQL).
-    default: { create: jest.fn(), findAll: jest.fn(), sequelize: { transaction: (work: (transaction: unknown) => unknown) => work("tx") } }
+    default: { create: jest.fn(), findAll: jest.fn(), sequelize: { transaction: (first: unknown, second?: (transaction: unknown) => unknown) => (typeof first === "function" ? first : second!)("tx") } }
 }))
 jest.mock("../../quoteReview/services/quoteOrderLock", () => ({ assertQuoteOrderOpen: jest.fn() }))
 jest.mock("../../quoteReview/models/QuoteOrderReview.model", () => ({ __esModule: true, default: { findAll: jest.fn() } }))
@@ -39,6 +39,9 @@ jest.mock("../../processingCost/models/ProcessingCost.model", () => ({
 jest.mock("../../quoteDraft/services/quoteDraft.service", () => ({
     quoteDraftService: { upsertFromCalculation: jest.fn(), markConverted: jest.fn(), listDrafts: jest.fn() }
 }))
+
+jest.mock("../../rawMaterialTransformation/models/TransformationExchangeRate.model", () => ({ __esModule: true, default: { findByPk: jest.fn() } }))
+import TransformationExchangeRate from "../../rawMaterialTransformation/models/TransformationExchangeRate.model"
 
 import ProductVariant from "../../product/models/ProductVariant.model"
 import Product from "../../product/models/Product.model"
@@ -618,6 +621,18 @@ describe("quoteService.calculateQuote", () => {
             )
         })
 
+        // Auditoría 2026-11-30 (A5): todo el cálculo lee la MISMA foto de la base, nunca una mezcla de tasas.
+        it("reads the variant, costs and percentages inside one REPEATABLE READ snapshot", async () => {
+            stubVariantForProcessingCosts(2000)
+            mockProcessingCostFindAll.mockResolvedValue([])
+
+            await quoteService.calculateQuote({ ...baseInput, deliveryTerm: "delivered" })
+
+            expect(mockVariantFindOne).toHaveBeenCalledWith(expect.objectContaining({ transaction: "tx" }))
+            const calls = mockProcessingCostFindAll.mock.calls.map(([options]) => [options.where.calculationType, options.transaction])
+            expect(calls).toEqual(expect.arrayContaining([["per_weight", "tx"], ["per_pallet", "tx"], ["percentage", "tx"]]))
+        })
+
         it("aplica un costo activo sobre el peso total (netWeightGrams * totalUnits, convertido de gramos a libras)", async () => {
             // Presentación de 2000g, 1 palet * 20 unidades/palet = 20 unidades -> 40000g totales.
             // 40000g / 453.592 g/lb = 88.18490245... lb. Costo USD 0.15/lb.
@@ -769,7 +784,6 @@ describe("quoteService.calculateQuote", () => {
                 })
             }
 
-            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- catálogo estático hardcodeado, "pound" siempre existe (ver unitCatalog.ts)
             const GRAMS_PER_POUND = getUnitCatalogEntry("pound")!.baseFactor
 
             it("1 unidad de exactamente 1 libra de peso neto, costo USD 2/lb -> USD 2 exactos (número limpio, verificable a mano)", async () => {
@@ -815,7 +829,6 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("suma exacta de 3 costos adicionales activos a la vez (energía + análisis de laboratorio + mantenimiento), no solo una comparación relativa", async () => {
-            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- catálogo estático hardcodeado, "pound" siempre existe (ver unitCatalog.ts)
             const GRAMS_PER_POUND = getUnitCatalogEntry("pound")!.baseFactor
             mockVariantFindOne.mockResolvedValue({
                 id: 10,
@@ -872,7 +885,6 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("el total incluye TODAS las líneas a la vez (materia prima + empaque unitario + empaque intermedio + costos adicionales + materiales de palet + transporte + ajuste), sumadas y redondeadas correctamente", async () => {
-            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- catálogo estático hardcodeado, "pound" siempre existe (ver unitCatalog.ts)
             const GRAMS_PER_POUND = getUnitCatalogEntry("pound")!.baseFactor
             mockVariantFindOne.mockResolvedValue({
                 id: 10,
@@ -1959,7 +1971,6 @@ describe("quoteService.saveQuote", () => {
                     { rawMaterialId: 1, percentage: 100, usedRawMaterial: { displayName: "Piña", costPerUnit: 20, costUnit: { unitType: "weight", baseFactor: 1 } } }
                 ]
             },
-            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- catálogo estático hardcodeado, "pound" siempre existe (ver unitCatalog.ts)
             sizePresentation: { displayLabel: "Bolsa", netWeightGrams: getUnitCatalogEntry("pound")!.baseFactor },
             unitMaterials: [{ packagingId: 5, quantityPerUnit: 1, usedUnitMaterial: {isActive: true, classification: "specific", packagingRole: "unit",  id: 5, displayName: "Empaque", unitCost: 0 } }],
             palletMaterials: [{quantityBasis: "per_pallet",  packagingId: 6, quantityValue: 1, usedPalletMaterial: {isActive: true, classification: "specific", packagingRole: "pallet",  displayName: "Caja", unitCost: 0 } }]
@@ -2078,9 +2089,10 @@ describe("quoteService.listQuotableProducts", () => {
     it("applies assigned client IDs in the database query, while admin remains unscoped", async () => {
         mockProductFindAll.mockResolvedValue([])
         await quoteService.listQuotableProducts("es", [11, 12])
-        expect(mockProductFindAll).toHaveBeenLastCalledWith(expect.objectContaining({ where: { isActive: true, clientId: { [Op.in]: [11, 12] } } }))
+        expect(mockProductFindAll).toHaveBeenLastCalledWith(expect.objectContaining({ where: { isActive: true, [Op.or]: [{ setupStatus: null }, { setupStatus: "complete" }], clientId: { [Op.in]: [11, 12] } } }))
         await quoteService.listQuotableProducts("es")
-        expect(mockProductFindAll).toHaveBeenLastCalledWith(expect.objectContaining({ where: { isActive: true } }))
+        // Los borradores del recorrido guiado nunca se ofrecen.
+        expect(mockProductFindAll).toHaveBeenLastCalledWith(expect.objectContaining({ where: { isActive: true, [Op.or]: [{ setupStatus: null }, { setupStatus: "complete" }] } }))
     })
     it("does not load the global catalog when a representative has no assigned clients", async () => {
         mockProductFindAll.mockClear()
@@ -2346,5 +2358,62 @@ describe("pallet kit in fixed products and linked SKUs", () => {
         await expect(quoteService.calculateQuote({ ...input, palletKitSelections: [{ type: "ESQUINERO", packagingId: 904 }] })).rejects.toMatchObject({ key: "errors.pallet_kit_selection" })
         const own = await quoteService.calculateQuote(input)
         expect(own.breakdown.palletMaterials.map(line => line.packagingId)).toEqual([6])
+    })
+})
+
+test("calculateQuote freezes the total for CF-001/002/003 and CV-002 per finished pound", async () => {
+    mockVariantFindOne.mockResolvedValue({ id: 10, productId: 2, boxesPerPallet: 10, bagsPerBox: 100, usesPalletKit: false,
+        parentProduct: { displayName: "Synthetic commission quote", productRawMaterials: [] },
+        sizePresentation: { displayLabel: "One pound", netWeightGrams: 453.592 },
+        unitMaterials: [{ packagingId: 5, quantityPerUnit: 1, usedUnitMaterial: { isActive: true, classification: "specific", packagingRole: "unit", id: 5, displayName: "Synthetic package", unitCost: 0 } }],
+        palletMaterials: [{ quantityBasis: "per_pallet", packagingId: 6, quantityValue: 1, usedPalletMaterial: { isActive: true, classification: "specific", packagingRole: "pallet", displayName: "Synthetic box", unitCost: 0 } }] })
+    const costs = [
+        { id: 1, code: "CF-001", costItem: "Indirect labor", costType: "manufacturing", valueGtq: "0.23444400" },
+        { id: 2, code: "CF-002", costItem: "Energy", costType: "manufacturing", valueGtq: "0.15000000" },
+        { id: 3, code: "CF-003", costItem: "Laboratory", costType: "manufacturing", valueGtq: "0.03907400" },
+        { id: 4, code: "CV-002", costItem: "Comisión Vendedor", costType: "sales", valueGtq: "0.18521076" },
+    ].map(cost => ({ ...cost, displayName: cost.costItem, currency: "GTQ", calculationType: "per_weight", translations: [] }))
+    mockProcessingCostFindAll.mockResolvedValue(costs)
+    ;(TransformationExchangeRate.findByPk as jest.Mock).mockResolvedValue({ gtqPerUsd: "7.8", rateDate: "2026-11-30" })
+    const quote = await quoteService.calculateQuote({ productVariantId: 10, requestedPallets: 1 })
+    expect(quote.totalUnits).toBe(1000)
+    expect(quote.totalCost).toBe(78.0422)
+    expect(quote.processingCostTotal).toBe(78.0422)
+    expect(quote.breakdown.processingCosts.map(line => line.lineTotal)).toEqual([30.0569, 19.2308, 5.0095, 23.745])
+    expect(quote.breakdown.processingCosts[3]).toMatchObject({ code: "CV-002", costType: "sales", valueGtq: 0.18521076 })
+})
+
+describe("distribution by pallet in fixed quotes", () => {
+    function setup(defaultDeliveryTerm: "exw" | "delivered") {
+        mockVariantFindOne.mockResolvedValue({ id: 10, productId: 2, defaultDeliveryTerm, boxesPerPallet: 10, bagsPerBox: 100, usesPalletKit: false,
+            parentProduct: { displayName: "Synthetic distribution quote", productRawMaterials: [] },
+            sizePresentation: { displayLabel: "One pound", netWeightGrams: 453.592 },
+            unitMaterials: [{ packagingId: 5, quantityPerUnit: 1, usedUnitMaterial: { isActive: true, classification: "specific", packagingRole: "unit", id: 5, displayName: "Package", unitCost: 0.1 } }],
+            palletMaterials: [{ quantityBasis: "per_pallet", packagingId: 6, quantityValue: 1, usedPalletMaterial: { isActive: true, classification: "specific", packagingRole: "pallet", displayName: "Box", unitCost: 0 } }] })
+        mockProcessingCostFindAll.mockResolvedValue([
+            ...["831.88546000", "586.11000000", "1590.13987440"].map((valueGtq, index) => ({ id: index + 4, code: `CD-00${index + 4}`, costItem: `Distribution ${index + 4}`, costType: "distribution", displayName: "Synthetic distribution", currency: "GTQ", valueGtq, calculationType: "per_pallet", translations: [] })),
+            { id: 8, displayName: "Contingency", value: 5, calculationType: "percentage", costType: "other", translations: [] },
+        ])
+        ;(TransformationExchangeRate.findByPk as jest.Mock).mockResolvedValue({ gtqPerUsd: "7.8", rateDate: "2026-11-30" })
+    }
+    test.each([{ pallets: 1, extra: 385.6584, total: 490.6584 }, { pallets: 2, extra: 771.3168, total: 981.3168 }])("SKU delivered applies charges for $pallets pallets, staff may select EXW", async ({ pallets, extra, total }) => {
+        setup("delivered")
+        const delivered = await quoteService.calculateQuote({ productVariantId: 10, requestedPallets: pallets })
+        expect(delivered.breakdown.deliveryTerm).toBe("delivered")
+        expect(delivered.palletCostTotal).toBe(extra)
+        expect(delivered.totalCost).toBe(total)
+        const exw = await quoteService.calculateQuote({ productVariantId: 10, requestedPallets: pallets, deliveryTerm: "exw" })
+        expect(exw.palletCostTotal).toBe(0); expect(exw.breakdown.palletCosts).toEqual([])
+        expect(exw.totalCost).toBe(105 * pallets)
+        expect(exw.percentageCostTotal).toBe(delivered.percentageCostTotal)
+        expect(exw.processingCostTotal).toBe(0)
+    })
+    test("missing SKU term preserves today's EXW cost; saved quotes retain the new subtotal and snapshot", async () => {
+        setup("exw")
+        const input = { productVariantId: 10, requestedPallets: 1, deliveryTerm: "delivered" as const }
+        mockQuoteCreate.mockResolvedValue({ id: 999, get: () => new Date("2026-11-30T14:00:00.000Z") })
+        const saved = await quoteService.saveAdminQuote(42, { ...input, order: { id: "01234567-89ab-4cde-8abc-0123456789ab", clientName: "Synthetic client", clientId: 1 } })
+        expect(saved.palletCostTotal).toBe(385.6584)
+        expect(mockQuoteCreate).toHaveBeenLastCalledWith(expect.objectContaining({ palletCostTotal: 385.6584, totalCost: 490.6584, breakdown: expect.objectContaining({ deliveryTerm: "delivered", palletCosts: expect.any(Array) }) }), expect.anything())
     })
 })

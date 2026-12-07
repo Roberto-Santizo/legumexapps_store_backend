@@ -3,9 +3,11 @@ jest.mock("../config/env", () => ({ env: {
 } }))
 jest.mock("./schemaReadiness", () => ({ assertDatabaseReady: jest.fn(), assertApplicationRole: jest.fn(), assertPostgresCapabilities: jest.fn(), SchemaCompatibilityError: class extends Error {} }))
 jest.mock("./developmentSync", () => ({synchronizeDevelopment:jest.fn()}))
+jest.mock("./schemaSync", () => ({synchronizeSchema:jest.fn()}))
 jest.mock("./seeders",()=>({runSeeders:jest.fn()}))
 import { runSeeders } from "./seeders"
 import { synchronizeDevelopment } from "./developmentSync"
+import { synchronizeSchema } from "./schemaSync"
 import sequelize, { connectDB } from "./connection"
 import { env } from "../config/env"
 import { assertApplicationRole, assertDatabaseReady, assertPostgresCapabilities } from "./schemaReadiness"
@@ -15,6 +17,7 @@ const exitSignal = new Error("simulated process exit")
 beforeEach(() => {
     delete process.env.npm_lifecycle_event
     jest.mocked(synchronizeDevelopment).mockReset().mockResolvedValue(undefined)
+    jest.mocked(synchronizeSchema).mockReset().mockResolvedValue(undefined)
     jest.mocked(runSeeders).mockReset().mockResolvedValue(undefined)
     configuration.dbSyncAlter = false
     configuration.nodeEnv = "test"
@@ -33,13 +36,36 @@ beforeEach(() => {
 })
 afterEach(() => jest.restoreAllMocks())
 afterAll(async () => { await sequelize.close() })
-test.each(["test", "production"])("blocks alter in %s before any database operation", async mode => {
+test.each(["test", "production"])("DB_SYNC_ALTER=true in %s runs the additive sync, then seeders, then the read-only verification", async mode => {
     configuration.nodeEnv = mode
+    configuration.dbSyncAlter = true
+    configuration.databaseRolePolicy = "owner"
+    await connectDB()
+    expect(synchronizeSchema).toHaveBeenCalledWith(sequelize)
+    expect(runSeeders).toHaveBeenCalledWith(sequelize)
+    expect(synchronizeDevelopment).not.toHaveBeenCalled()
+    expect(jest.mocked(synchronizeSchema).mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(runSeeders).mock.invocationCallOrder[0])
+    expect(assertApplicationRole).toHaveBeenCalledWith(expect.any(Object), "owner")
+    // Nunca alter:true destructivo fuera de npm run dev.
+    expect(sequelize.sync).not.toHaveBeenCalled()
+    expect(process.exit).not.toHaveBeenCalled()
+})
+test("DB_SYNC_ALTER=true with a restricted role is rejected before connecting", async () => {
+    configuration.nodeEnv = "production"
     configuration.dbSyncAlter = true
     await expect(connectDB()).rejects.toBe(exitSignal)
     expect(sequelize.authenticate).not.toHaveBeenCalled()
-    expect(sequelize.query).not.toHaveBeenCalled()
-    expect(sequelize.sync).not.toHaveBeenCalled()
+    expect(synchronizeSchema).not.toHaveBeenCalled()
+    expect(JSON.stringify(jest.mocked(console.error).mock.calls)).toContain("DB_ROLE_POLICY=owner")
+})
+test("a failed additive sync stops startup without seeding", async () => {
+    configuration.nodeEnv = "production"
+    configuration.dbSyncAlter = true
+    configuration.databaseRolePolicy = "owner"
+    jest.mocked(synchronizeSchema).mockRejectedValueOnce({ original: { code: "42501" }, message: "private-detail" })
+    await expect(connectDB()).rejects.toBe(exitSignal)
+    expect(runSeeders).not.toHaveBeenCalled()
+    expect(JSON.stringify(jest.mocked(console.error).mock.calls)).not.toContain("private-detail")
 })
 
 test("npm run dev synchronizes only development and does not require empty-database bootstrap",async()=>{

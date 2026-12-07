@@ -5,20 +5,27 @@ import { parseDatabaseConnection } from "../config/databaseConnection"
 import { databaseModels } from "./models"
 import { assertApplicationRole, assertPostgresCapabilities, SchemaCompatibilityError } from "./schemaReadiness"
 import { synchronizeDevelopment } from "./developmentSync"
+import { synchronizeSchema } from "./schemaSync"
 import { runSeeders } from "./seeders"
 
 const target = parseDatabaseConnection(env.databaseUrl, env.nodeEnv, env.databaseCaCert)
 const sequelize = new Sequelize(target.database, target.username, target.password, {
     dialect: "postgres", host: target.host, port: target.port,
     logging: false, minifyAliases: true, models: databaseModels,
-    dialectOptions: { ssl: target.ssl, options: "-c search_path=public", connectionTimeoutMillis: 10000 },
+    // keepAlive: Render corta conexiones TCP inactivas; sin él, la primera consulta tras una pausa puede fallar.
+    dialectOptions: { ssl: target.ssl, options: "-c search_path=public", connectionTimeoutMillis: 10000, keepAlive: true },
 })
 
-/** Development explicitly synchronizes; normal and production startup remain read-only. */
+/** Development (npm run dev) synchronizes with alter:true. Any other startup with DB_SYNC_ALTER=true runs the
+ *  ADDITIVE synchronization (new tables/columns, CHECK, triggers; never drops) and the insert-only seeders,
+ *  so new tables and permissions are created on deploy. Without it, startup stays read-only. */
 export async function connectDB(): Promise<void> {
     let stage="conexión"
     try {
-        if (env.dbSyncAlter && env.nodeEnv !== "development") throw new Error("DB_SYNC_ALTER=true is blocked outside development")
+        // Crear tablas exige ser dueño del esquema: con un rol restringido se rechaza antes de conectar.
+        if (env.dbSyncAlter && !(env.nodeEnv === "development" && process.env.npm_lifecycle_event === "dev") && env.databaseRolePolicy !== "owner") {
+            throw new SchemaCompatibilityError("DB_SYNC_ALTER=true requires DB_ROLE_POLICY=owner (creating tables needs the schema owner role)")
+        }
         await sequelize.authenticate()
         if (env.nodeEnv === "development" && process.env.npm_lifecycle_event === "dev") {
             console.log(`Development sync alter:true: ${target.host}:${target.port}/${target.database}`)
@@ -29,6 +36,14 @@ export async function connectDB(): Promise<void> {
             await runSeeders(sequelize)
             console.log("Development models synchronized; existing tables are not force-recreated")
             return
+        }
+        if (env.dbSyncAlter) {
+            console.log(`DB_SYNC_ALTER=true: sincronización aditiva de ${target.host}:${target.port}/${target.database}`)
+            stage="sincronización aditiva"
+            await synchronizeSchema(sequelize)
+            stage="seeders"
+            await runSeeders(sequelize)
+            console.log("Esquema sincronizado (aditivo) y seeders aplicados; no se borró ninguna tabla, columna ni dato")
         }
         await sequelize.transaction({ readOnly: true, isolationLevel: Transaction.ISOLATION_LEVELS.REPEATABLE_READ }, async transaction => {
             // Sequelize's readOnly option selects a read pool; PostgreSQL still needs this statement.

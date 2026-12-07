@@ -1,5 +1,6 @@
 import z from "zod"
 import { paginationQuerySchema } from "../../../shared/schemas/pagination.schema"
+import { costAmountSchema } from "../../../shared/schemas/decimalInput.schema"
 
 const ingredientTranslationInputSchema = z.object({
     displayName: z.string().trim().min(1).max(120).optional(),
@@ -10,7 +11,8 @@ const ingredientTranslationInputSchema = z.object({
 export const createIngredientSchema = z.object({
     code: z.string().trim().min(1).max(60),
     displayName: z.string().trim().min(1).max(120),
-    costPerUnit: z.number().nonnegative(),
+    // DECIMAL(24,12): más decimales o dígitos de los que se guardan exactos se rechazan.
+    costPerUnit: costAmountSchema,
     translations: z.object({ en: ingredientTranslationInputSchema.optional() }).optional(),
 })
 

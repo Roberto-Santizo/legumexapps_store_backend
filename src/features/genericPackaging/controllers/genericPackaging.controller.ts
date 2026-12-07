@@ -16,7 +16,7 @@ const file = (req: Request) => { if (!req.file)
 const routeId = (req: Request) => { const id = Number(req.params.id); if (!Number.isSafeInteger(id) || id <= 0)
     throw new AppError(422, "errors.generic_packaging_configuration"); return id; };
 export const genericPackagingController = {
-    list: handle(async (req, res) => { const profiles = await loadGenericProfiles(); res.json({ data: profiles.map(profile => ({ ...profile, groups: profile.groups.filter(g => g.isActive).map(g => ({ ...g, options: g.options.filter(o => o.isActive) })), ...genericReadiness(profile) })) }); }),
+    list: handle(async (_req, res) => { const profiles = await loadGenericProfiles(); res.json({ data: profiles.map(profile => ({ ...profile, groups: profile.groups.filter(g => g.isActive).map(g => ({ ...g, options: g.options.filter(o => o.isActive) })), ...genericReadiness(profile) })) }); }),
     options: handle(async (_req, res) => { res.json({ data: await genericCatalogOptions() }); }),
     create: handle(async (req, res) => { const id = await saveGenericProfile(req.body); res.status(201).json({ data: { id }, message: req.t("genericPackaging.saved") }); }),
     update: handle(async (req, res) => { const id = await saveGenericProfile(req.body, routeId(req)); res.json({ data: { id }, message: req.t("genericPackaging.saved") }); }),

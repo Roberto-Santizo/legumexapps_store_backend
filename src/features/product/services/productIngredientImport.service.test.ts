@@ -196,7 +196,6 @@ describe("productIngredientImportService.buildProductIngredientImportTemplate", 
         const templateBuffer = await productIngredientImportService.buildProductIngredientImportTemplate()
 
         const workbook = new ExcelJS.Workbook()
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mismo choque de tipos de exceljs documentado en shared/utils/excelImport.util.ts
         await workbook.xlsx.load(templateBuffer as any)
         expect(workbook.worksheets.map(sheet => sheet.name)).toEqual(["Ingredientes", "Instrucciones"])
         expect((workbook.worksheets[0].getRow(1).values as unknown[]).slice(1)).toEqual(HEADERS)

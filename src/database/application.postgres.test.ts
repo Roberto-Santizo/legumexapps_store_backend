@@ -1198,4 +1198,248 @@ suite("complete application on an owned isolated PostgreSQL cluster (explicitly 
         }
     }, 60000)
 
+    test("processing costs in quetzales: the real CHECK keeps currency, source value and its 4-decimal mirror consistent", async () => {
+        const cost = sequelize.models.ProcessingCost as any
+        const { processingCostService } = require("../features/processingCost/services/processingCost.service")
+        const created = await processingCostService.createProcessingCost({ displayName: "Synthetic CF-001", value: 0.234444, calculationType: "per_weight", currency: "GTQ" }, Number((jwt.decode(adminToken) as jwt.JwtPayload).sub))
+        try {
+            const row = await cost.findByPk(created.id)
+            expect([row.currency, row.valueGtq, row.value]).toEqual(["GTQ", "0.234444000000", "0.234400000000"])
+            await expect(cost.update({ value: 0.25 }, { where: { id: created.id } })).rejects.toThrow()
+            await expect(cost.update({ calculationType: "percentage" }, { where: { id: created.id } })).rejects.toThrow()
+            await expect(cost.update({ valueGtq: null }, { where: { id: created.id } })).rejects.toThrow()
+            await expect(cost.create({ displayName: "Synthetic USD with GTQ", value: 1, calculationType: "per_weight", valueGtq: 1 })).rejects.toThrow()
+            const back = await processingCostService.updateProcessingCost(created.id, { value: 0.03, calculationType: "per_weight", currency: "USD" }, Number((jwt.decode(adminToken) as jwt.JwtPayload).sub))
+            expect([back.currency, back.valueGtq]).toEqual(["USD", null])
+        } finally {
+            await (sequelize.models.ProcessingCostRevision as any).destroy({ where: { processingCostId: created.id } })
+            await cost.destroy({ where: { id: created.id } })
+        }
+    })
+
+
+    // Decisión del dueño (2026-11-30): costos con 12 decimales reales y "por pallet" solo como Costo Distribución.
+    test("real columns keep tiny costs exactly and the CHECK only allows per-pallet distribution costs", async () => {
+        const cost = sequelize.models.ProcessingCost as any
+        const raw = sequelize.models.RawMaterial as any
+        const tiny = await cost.create({ displayName: "Synthetic tiny cost", value: 0.00004, calculationType: "per_weight", currency: "USD", costType: "manufacturing" })
+        const material = await raw.create({ code: "SYN-TINY", displayName: "SYNTHETIC TINY", ingredientType: "fruit", urlSlug: "syn-tiny", costPerUnit: 0.226686851649 })
+        try {
+            expect((await cost.findByPk(tiny.id)).value).toBe("0.000040000000")
+            expect((await raw.findByPk(material.id)).costPerUnit).toBe("0.226686851649")
+            await expect(cost.create({ displayName: "Synthetic pallet as manufacturing", value: 10, calculationType: "per_pallet", currency: "USD", costType: "manufacturing" })).rejects.toThrow()
+            const pallet = await cost.create({ displayName: "Synthetic pallet distribution", value: 10, calculationType: "per_pallet", currency: "USD", costType: "distribution" })
+            await expect(cost.update({ costType: "sales" }, { where: { id: pallet.id } })).rejects.toThrow()
+            await cost.destroy({ where: { id: pallet.id } })
+        } finally {
+            await cost.destroy({ where: { id: tiny.id } })
+            await raw.destroy({ where: { id: material.id } })
+        }
+    })
+
+    // Opt-in only: prepared for the existing owned cluster harness. Never connects in ordinary Jest.
+    test("duplicated product/SKU preserves real quote totalCost and owns no image", async () => {
+        const model = (name: string) => sequelize.models[name] as any
+        const original = await model("ProductVariant").findByPk(variantId)
+        const auth = { Authorization: `Bearer ${adminToken}` }
+        const preview = (id: number) => request(server).post("/api/admin/quotes/preview").set(auth).send({ productVariantId: id, requestedPallets: 2 })
+        const before = await preview(original.id)
+        expect(before.status).toBe(200)
+        const copied = await request(server).post(`/api/products/${original.productId}/duplicate`).set(auth)
+            .send({ displayName: "Synthetic duplicated product", variants: [{ fromVariantId: original.id, skuCode: "SYNTHETIC-DUPLICATE-SKU" }] })
+        expect(copied.status).toBe(201)
+        expect(copied.body.data.imageUrl).toBeNull()
+        const sku = await model("ProductVariant").findOne({ where: { productId: copied.body.data.id, isActive: true } })
+        const after = await preview(sku.id)
+        expect(after.status).toBe(200)
+        expect(after.body.data.totalCost).toBeDefined()
+        expect(after.body.data.totalCost).toEqual(before.body.data.totalCost)
+    })
+
+    test("permanent deletion rejects active products and removes only an unused inactive ownership tree", async () => {
+        const model = (name: string) => sequelize.models[name] as any
+        const copy = await model("ProductVariant").findOne({ where: { skuCode: "SYNTHETIC-DUPLICATE-SKU" } })
+        expect(copy).not.toBeNull()
+        const auth = { Authorization: `Bearer ${adminToken}` }
+        const path = `/api/products/${copy.productId}/permanent`
+        expect((await request(server).delete(path).set(auth)).status).toBe(409)
+        expect((await request(server).patch(`/api/products/${copy.productId}/status`).set(auth).send({ isActive: false })).status).toBe(200)
+        expect((await request(server).delete(path).set(auth)).status).toBe(200)
+        expect(await model("Product").findByPk(copy.productId)).toBeNull()
+        expect(await model("ProductVariant").findByPk(copy.id)).toBeNull()
+        for (const material of ["ProductVariantUnitMaterial", "ProductVariantIntermediateMaterial", "ProductVariantPalletMaterial"]) expect(await model(material).count({ where: { productVariantId: copy.id } })).toBe(0)
+        expect(await model("ProductVariant").findByPk(variantId)).not.toBeNull()
+    })
+
+    test("inactive categories with inactive references cannot be permanently deleted", async () => {
+        const model = (name: string) => sequelize.models[name] as any
+        const category = await model("Category").create({ displayName: "Synthetic unused category", urlSlug: "synthetic-unused-delete", isActive: false })
+        const subcategory = await model("SubCategory").create({ categoryId: category.id, displayName: "Synthetic inactive reference", urlSlug: "synthetic-inactive-ref", isActive: false })
+        const auth = { Authorization: `Bearer ${adminToken}` }
+        expect((await request(server).delete(`/api/categories/${category.id}/permanent`).set(auth)).status).toBe(409)
+        expect(await model("Category").findByPk(category.id)).not.toBeNull()
+        await subcategory.destroy()
+        expect((await request(server).delete(`/api/categories/${category.id}/permanent`).set(auth)).status).toBe(200)
+        expect(await model("Category").findByPk(category.id)).toBeNull()
+    })
+
+    test("processing cost revisions: HTTP actor, precise before/after, no-op, statuses and concurrent versions", async () => {
+        const Cost = sequelize.models.ProcessingCost as any
+        const Revision = sequelize.models.ProcessingCostRevision as any
+        const auth = { Authorization: `Bearer ${adminToken}` }
+        const input = { displayName: "Synthetic seller commission", code: "CV-002", costType: "sales", value: 0.18521076, currency: "GTQ", calculationType: "per_weight", reason: "Initial synthetic rate" }
+        const created = await request(server).post("/api/processing-costs").set(auth).send({ ...input, createdById: 999999 })
+        expect(created.status).toBe(201)
+        const id = created.body.data.id
+        const path = `/api/processing-costs/${id}`
+        try {
+            let revisions = (await request(server).get(`${path}/revisions`).set(auth)).body.data
+            expect(revisions).toHaveLength(1)
+            const actor = Number((jwt.decode(adminToken) as jwt.JwtPayload).sub)
+            expect(revisions[0]).toMatchObject({ revision: 1, before: null, after: { value: "0.185200000000", valueGtq: "0.185210760000", costType: "sales", code: "CV-002" }, createdById: actor, createdBy: { id: actor }, reason: input.reason })
+            expect(Object.keys(revisions[0].createdBy).sort()).toEqual(["id", "name"])
+            const updatedAt = (await Cost.findByPk(id)).updatedAt.getTime()
+            expect((await request(server).put(path).set(auth).send({ ...input, reason: "Reason without changes" })).status).toBe(200)
+            expect(await Revision.count({ where: { processingCostId: id } })).toBe(1)
+            expect((await Cost.findByPk(id)).updatedAt.getTime()).toBe(updatedAt)
+            expect((await request(server).put(path).set(auth).send({ ...input, value: 0.17521076, reason: "Lower synthetic rate" })).status).toBe(200)
+            expect((await request(server).delete(path).set(auth).send({ reason: "Deactivate synthetic test" })).status).toBe(200)
+            expect((await request(server).delete(path).set(auth)).status).toBe(200)
+            revisions = (await request(server).get(`${path}/revisions`).set(auth)).body.data
+            expect(revisions.map((row: any) => row.revision)).toEqual([3, 2, 1])
+            expect(revisions[1]).toMatchObject({ before: { valueGtq: "0.185210760000" }, after: { valueGtq: "0.175210760000" }, reason: "Lower synthetic rate" })
+            expect(revisions[0]).toMatchObject({ before: { isActive: true }, after: { isActive: false } })
+            expect((await request(server).get(path).set(auth)).status).toBe(200)
+            expect((await request(server).patch(`${path}/status`).set(auth).send({ isActive: true, reason: "Restore synthetic test" })).status).toBe(200)
+            const concurrent = await Promise.all([0.16521076, 0.15521076].map(value => request(server).put(path).set(auth).send({ ...input, value, reason: "Concurrent synthetic update" })))
+            expect(concurrent.map(res => res.status)).toEqual([200, 200])
+            revisions = await Revision.findAll({ where: { processingCostId: id }, order: [["revision", "ASC"]] })
+            expect(revisions.map((row: any) => row.revision)).toEqual([1, 2, 3, 4, 5, 6])
+            for (let index = 1; index < revisions.length; index++) expect(revisions[index].before).toEqual(revisions[index - 1].after)
+            await expect(Revision.create({ ...revisions[5].get({ plain: true }), id: undefined })).rejects.toThrow()
+            await expect(Cost.destroy({ where: { id } })).rejects.toThrow()
+        } finally {
+            await Revision.destroy({ where: { processingCostId: id } })
+            await Cost.destroy({ where: { id } })
+        }
+    }, 60000)
+
+    test("legacy processing costs get no backfill or revision on no-op and start history on the first real edit", async () => {
+        const Cost = sequelize.models.ProcessingCost as any
+        const Revision = sequelize.models.ProcessingCostRevision as any
+        const { processingCostService: service } = require("../features/processingCost/services/processingCost.service")
+        const actor = Number((jwt.decode(adminToken) as jwt.JwtPayload).sub)
+        const cost = await Cost.create({ displayName: "Synthetic legacy cost", value: 0.15, calculationType: "per_weight" })
+        try {
+            await service.updateProcessingCost(cost.id, { value: 0.15, calculationType: "per_weight", reason: "No change" }, actor)
+            expect(await Revision.count({ where: { processingCostId: cost.id } })).toBe(0)
+            expect((await Cost.findByPk(cost.id)).updatedAt.getTime()).toBe(cost.updatedAt.getTime())
+            await service.updateProcessingCost(cost.id, { value: 0.16, calculationType: "per_weight", reason: "First recorded adjustment" }, actor)
+            const revision = await Revision.findOne({ where: { processingCostId: cost.id } })
+            expect(revision).toMatchObject({ revision: 1, before: { value: "0.150000000000" }, after: { value: "0.160000000000" } })
+        } finally {
+            await Revision.destroy({ where: { processingCostId: cost.id } })
+            await Cost.destroy({ where: { id: cost.id } })
+        }
+    })
+
+    test("a revision FK failure rolls back cost creation, edits, translations and deactivation", async () => {
+        const Cost = sequelize.models.ProcessingCost as any
+        const Revision = sequelize.models.ProcessingCostRevision as any
+        const { processingCostService: service } = require("../features/processingCost/services/processingCost.service")
+        const actor = Number((jwt.decode(adminToken) as jwt.JwtPayload).sub)
+        const input = { displayName: "Synthetic atomic history", value: 0.18521076, calculationType: "per_weight", currency: "GTQ", translations: { en: { displayName: "Original synthetic translation" } } }
+        const absentActor = 2000000000
+        expect(await (sequelize.models.User as any).findByPk(absentActor)).toBeNull()
+        await expect(service.createProcessingCost(input, absentActor)).rejects.toThrow()
+        expect(await Cost.count({ where: { displayName: input.displayName } })).toBe(0)
+        const cost = await service.createProcessingCost(input, actor)
+        try {
+            await expect(service.updateProcessingCost(cost.id, { ...input, value: 0.28521076, translations: { en: { displayName: "Must roll back" } } }, absentActor)).rejects.toThrow()
+            const unchanged = await service.getProcessingCostById(cost.id)
+            expect(unchanged.valueGtq).toBe("0.185210760000")
+            expect(unchanged.translations[0].displayName).toBe("Original synthetic translation")
+            await expect(service.deleteProcessingCost(cost.id, absentActor)).rejects.toThrow()
+            expect((await Cost.findByPk(cost.id)).isActive).toBe(true)
+            expect(await Revision.count({ where: { processingCostId: cost.id } })).toBe(1)
+        } finally {
+            await Revision.destroy({ where: { processingCostId: cost.id } })
+            await (sequelize.models.ProcessingCostTranslation as any).destroy({ where: { processingCostId: cost.id } })
+            await Cost.destroy({ where: { id: cost.id } })
+        }
+    }, 60000)
+
+    test("distribution: real quotes, representative defaults/privacy, drafts, history and frozen legacy snapshots", async () => {
+        const model = (name: string) => sequelize.models[name] as any
+        const { processingCostService } = require("../features/processingCost/services/processingCost.service")
+        const actor = Number((jwt.decode(adminToken) as jwt.JwtPayload).sub)
+        const auth = { Authorization: `Bearer ${adminToken}` }, rep = { Authorization: `Bearer ${representativeToken}` }
+        const sku = await model("ProductVariant").findByPk(variantId)
+        const client = await model("Client").findByPk((await model("Product").findByPk(sku.productId)).clientId)
+        const originalTerm = sku.defaultDeliveryTerm
+        const originalRate = await model("TransformationExchangeRate").findByPk(1)
+        const previousRate = originalRate?.get({ plain: true })
+        await model("TransformationExchangeRate").upsert({ id: 1, gtqPerUsd: 7.8, rateDate: "2026-11-30", source: "Synthetic distribution test", updatedByUserId: actor, revision: previousRate?.revision ?? 1 })
+        const costIds: number[] = []
+        let draftId: number | undefined, savedId: number | undefined, legacyId: number | undefined
+        try {
+            for (const [index, value] of [831.88546, 586.11, 1590.1398744].entries()) {
+                const cost = await processingCostService.createProcessingCost({ displayName: `Synthetic distribution ${index + 4}`, code: `CD-00${index + 4}`, costType: "distribution", calculationType: "per_pallet", currency: "GTQ", value }, actor)
+                costIds.push(cost.id)
+                expect(await model("ProcessingCostRevision").count({ where: { processingCostId: cost.id } })).toBe(1)
+            }
+            const percent = await processingCostService.createProcessingCost({ displayName: "Synthetic distribution contingency", code: "DIST-PCT", value: 5, calculationType: "percentage", currency: "USD" }, actor)
+            costIds.push(percent.id)
+            const preview = (pallets: number, deliveryTerm: string) => request(server).post("/api/admin/quotes/preview").set(auth).send({ productVariantId: variantId, requestedPallets: pallets, deliveryTerm })
+            for (const [pallets, expected] of [[1, 385.6584], [2, 771.3168]]) {
+                const exw = await preview(pallets, "exw"), delivered = await preview(pallets, "delivered")
+                expect([exw.status, delivered.status]).toEqual([200, 200])
+                expect(exw.body.data.breakdown.palletCosts).toEqual([])
+                expect(exw.body.data.palletCostTotal).toBe(0)
+                expect(delivered.body.data.palletCostTotal).toBe(expected)
+                expect(Number((delivered.body.data.totalCost - exw.body.data.totalCost).toFixed(4))).toBe(expected)
+                expect(delivered.body.data.percentageCostTotal).toBe(exw.body.data.percentageCostTotal)
+                expect(delivered.body.data.breakdown.palletCosts.map((line: any) => line.value)).toEqual([106.65198205, 75.14230769, 203.86408646])
+            }
+            await sku.update({ defaultDeliveryTerm: "delivered" })
+            const draftKey = randomUUID()
+            const input = { productVariantId: variantId, requestedPallets: 1, draftKey, deliveryTerm: "exw", order: { id: randomUUID(), clientName: client.name, clientId: client.id } }
+            const response = await request(server).post("/api/quotes/preview").set(rep).send(input)
+            expect(response.status).toBe(200)
+            expect(response.body.data.breakdown.deliveryTerm).toBe("delivered")
+            expect(JSON.stringify(response.body)).not.toMatch(/CD-00|distribution|palletCost|valueGtq|lineTotal/)
+            const draft = await model("QuoteDraft").findOne({ where: { draftKey } }); draftId = draft.id
+            expect(draft.input.deliveryTerm).toBe("delivered")
+            expect(draft.breakdown.deliveryTerm).toBe("delivered")
+            expect(draft.breakdown.palletCosts).toHaveLength(3)
+            const listed = await request(server).get("/api/admin/quote-drafts").set(auth)
+            expect(listed.body.data.find((row: any) => row.id === draft.id).deliveryTerm).toBe("delivered")
+            const saved = await request(server).post("/api/quotes").set(rep).send(input)
+            expect(saved.status).toBe(201); savedId = saved.body.data.id
+            expect(saved.body.data.breakdown.deliveryTerm).toBe("delivered")
+            expect(JSON.stringify(saved.body)).not.toMatch(/CD-00|distribution|palletCost|valueGtq|lineTotal/)
+            const stored = await model("Quote").findByPk(savedId)
+            expect(Number(stored.palletCostTotal)).toBe(385.6584)
+            expect(Number(stored.totalCost)).toBe((await preview(1, "delivered")).body.data.totalCost)
+            // Synthetic legacy quote: null subtotal and JSON lacking both new fields stay untouched.
+            const { id: _id, createdAt: _created, updatedAt: _updated, ...legacyInput } = stored.get({ plain: true })
+            delete legacyInput.breakdown.deliveryTerm; delete legacyInput.breakdown.palletCosts
+            const legacy = await model("Quote").create({ ...legacyInput, palletCostTotal: null })
+            legacyId = legacy.id
+            const frozen = (await model("Quote").findByPk(legacyId)).get({ plain: true })
+            await processingCostService.updateProcessingCost(costIds[0], { value: 900, calculationType: "per_pallet", currency: "GTQ", reason: "Synthetic increase" }, actor)
+            expect((await model("Quote").findByPk(legacyId)).get({ plain: true })).toEqual(frozen)
+            expect((await model("Quote").findByPk(savedId)).breakdown.palletCosts[0].valueGtq).toBe(831.88546)
+        } finally {
+            if (draftId) await model("QuoteDraft").destroy({ where: { id: draftId } })
+            if (savedId) await model("Quote").destroy({ where: { id: savedId } })
+            if (legacyId) await model("Quote").destroy({ where: { id: legacyId } })
+            await model("ProcessingCostRevision").destroy({ where: { processingCostId: costIds } })
+            await model("ProcessingCost").destroy({ where: { id: costIds } })
+            await sku.update({ defaultDeliveryTerm: originalTerm })
+            if (previousRate) await model("TransformationExchangeRate").update(previousRate, { where: { id: 1 } })
+            else await model("TransformationExchangeRate").destroy({ where: { id: 1 } })
+        }
+    }, 60000)
+
 })

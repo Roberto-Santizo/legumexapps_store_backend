@@ -1,3 +1,4 @@
+import { permanentlyDeleteCatalog } from "../../../shared/services/permanentCatalogDelete"
 import { Op, WhereOptions } from "sequelize"
 import Client from "../models/Client.model"
 import { NotFoundError } from "../../../shared/errors/AppError"
@@ -35,9 +36,14 @@ async function setClientStatus(id: number, isActive: boolean): Promise<Client> {
 }
 
 export const clientService = {
+    permanentlyDelete,
     listClients,
     getClientById,
     createClient,
     updateClient,
     setClientStatus,
+}
+
+async function permanentlyDelete(id: number): Promise<void> {
+    await permanentlyDeleteCatalog({ model: Client, id, resource: "Client", references: [{ model: Client, idKeys: ["clientId"], objectKeys: ["client"] }] })
 }

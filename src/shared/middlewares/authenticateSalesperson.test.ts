@@ -17,6 +17,15 @@ function fakeReq(authorizationHeader?: string): Request {
 const res = {} as Response
 
 describe("authenticateSalesperson (JWT de representante Legumex)", () => {
+    it("fails closed with 503 (not 401) when the account status cannot be checked", async () => {
+        activeAccount.mockRejectedValue(new Error("synthetic unavailable database"))
+        const next = jest.fn()
+        const req = fakeReq(`Bearer ${jwt.sign({ sub: 7, type: "customer" }, "test-secret")}`)
+        await authenticateSalesperson(req, res, next)
+        expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 503 }))
+        expect(req.salesperson).toBeUndefined()
+    })
+
     it("rejects an existing representative token when the account is inactive", async () => {
         activeAccount.mockResolvedValue(false)
         const token = jwt.sign({ sub: 42, type: "customer" }, "test-secret")

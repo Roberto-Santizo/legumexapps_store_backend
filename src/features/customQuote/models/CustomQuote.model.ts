@@ -5,6 +5,7 @@ import SubCategory from "../../category/models/SubCategory.model";
 import Presentation from "../../presentation/models/Presentation.model";
 import Destination from "../../destination/models/Destination.model";
 import ProductVariant from "../../product/models/ProductVariant.model";
+import { CUSTOM_QUOTE_STATUSES, type CustomQuoteStatus } from "../constants/customQuote.constant"
 
 // Cotización a la medida guardada: un producto que NO existe (sin SKU, sin Cliente) que un
 // representante armó y quiere cotizar. Tabla APARTE de `quotes` a propósito, igual que quoteDrafts:
@@ -14,10 +15,6 @@ import ProductVariant from "../../product/models/ProductVariant.model";
 // sueltas para listar sin parsear JSON, y además la `configuration` (lo elegido + las cantidades
 // resueltas por nivel) para que el admin pueda reproducir/fabricar el producto sin volver a leer las
 // listas de permitidos, que pueden cambiar después.
-// status: seguimiento del admin. new = recién llegada; reviewed = vista; in_development = se va a
-// fabricar / convertir en producto; discarded = descartada. Se puede pasar de cualquiera a cualquiera.
-export const CUSTOM_QUOTE_STATUSES = ["new", "reviewed", "in_development", "discarded"] as const;
-export type CustomQuoteStatus = typeof CUSTOM_QUOTE_STATUSES[number];
 
 const MONEY = DataType.DECIMAL(12, 4);
 
@@ -191,6 +188,10 @@ class CustomQuote extends Model {
         allowNull: false
     })
     declare processingCostTotal: number
+
+    // Nullable: old quotes retain their original snapshots and totals.
+    @Column({ type: DataType.DECIMAL(12, 4), allowNull: true })
+    declare palletCostTotal: number | null
 
     @Column({
         type: MONEY,

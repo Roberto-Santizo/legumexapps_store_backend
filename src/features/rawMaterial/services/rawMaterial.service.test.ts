@@ -310,7 +310,6 @@ describe("rawMaterialService.buildRawMaterialImportTemplate", () => {
         const templateBuffer = await rawMaterialService.buildRawMaterialImportTemplate()
 
         const workbook = new ExcelJS.Workbook()
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mismo choque de tipos de exceljs documentado en shared/utils/excelImport.util.ts
         await workbook.xlsx.load(templateBuffer as any)
         expect(workbook.worksheets.map(sheet => sheet.name)).toEqual(["Materias Primas", "Valores permitidos"])
 
@@ -432,12 +431,70 @@ describe("rawMaterialService.updateRawMaterial -- costo gestionado por Transform
     it("permite editar los demás campos si el costo enviado es el mismo (sin consultar la transformación)", async () => {
         await rawMaterialService.updateRawMaterial(9, { code: "BAN-P-001", displayName: "BANANO PELADO", costPerUnit: 0.2267 })
         expect(mockTransformationFindOne).not.toHaveBeenCalled()
-        expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ displayName: "BANANO PELADO", costPerUnit: 0.2267 }))
+        // Mismo número que el guardado: se conserva el valor guardado exacto (texto de pg), no un Number reenviado.
+        expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ displayName: "BANANO PELADO", costPerUnit: "0.2267" }))
+    })
+
+    // A4 de la re-auditoría: un costo guardado con más cifras de las que conserva un Number (lo escribe la
+    // transformación) se reenvía acortado desde el formulario; se conserva el guardado exacto, sin 409 ni pérdida.
+    it("un costo guardado de 16 cifras reenviado como Number se conserva exacto", async () => {
+        mockRawMaterialFindOne.mockImplementation(({ where }: { where: Record<string, unknown> }) =>
+            Promise.resolve("code" in where ? null : { id: 9, code: "BAN-P-001", costPerUnit: "1234.123456789012", update: mockUpdate, translations: [] }))
+        await rawMaterialService.updateRawMaterial(9, { code: "BAN-P-001", displayName: "BANANO PELADO", costPerUnit: Number("1234.123456789012") })
+        expect(mockTransformationFindOne).not.toHaveBeenCalled()
+        expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ costPerUnit: "1234.123456789012" }))
     })
 
     it("una materia prima sin transformación sigue pudiendo cambiar su costo", async () => {
         mockTransformationFindOne.mockResolvedValue(null)
         await rawMaterialService.updateRawMaterial(9, { code: "BAN-P-001", costPerUnit: 0.3 })
         expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ costPerUnit: 0.3 }))
+    })
+})
+
+describe("rawMaterialService origen: procesada en planta / importada (PCI)", () => {
+    beforeEach(() => {
+        mockRawMaterialFindOne.mockReset()
+        mockRawMaterialCreate.mockReset().mockResolvedValue({ id: 1 })
+        mockFindOrCreatePoundUnit.mockReset().mockResolvedValue(POUND_UNIT)
+    })
+
+    it("una PCI guarda solo su costo por libra, como cualquier materia prima (2026-12-04)", async () => {
+        mockRawMaterialFindOne.mockImplementation(({ where }: { where: Record<string, unknown> }) =>
+            Promise.resolve("code" in where || "urlSlug" in where ? null : { id: 1, code: "PIN-IMP", translations: [] }))
+
+        await rawMaterialService.createRawMaterial({ ...BASE_CREATE_INPUT, code: "PIN-IMP", costPerUnit: 1.01595, origin: "imported" })
+
+        const created = mockRawMaterialCreate.mock.calls[0][0]
+        expect(created).toMatchObject({ origin: "imported", costPerUnit: 1.01595 })
+        expect(created).not.toHaveProperty("importPurchasePerPound")
+    })
+
+    it("sin origen se crea como procesada en planta", async () => {
+        mockRawMaterialFindOne.mockImplementation(({ where }: { where: Record<string, unknown> }) =>
+            Promise.resolve("code" in where || "urlSlug" in where ? null : { id: 1, code: "PIN-001", translations: [] }))
+
+        await rawMaterialService.createRawMaterial(BASE_CREATE_INPUT)
+
+        expect(mockRawMaterialCreate).toHaveBeenCalledWith(expect.objectContaining({ origin: "plant" }))
+    })
+
+    it("no deja marcar como importada una materia prima que produce Transformación", async () => {
+        const mockUpdate = jest.fn()
+        mockRawMaterialFindOne.mockResolvedValue({ id: 9, code: "BAN-P-001", origin: "plant", transformation: { id: 5 }, update: mockUpdate, translations: [] })
+
+        await expect(rawMaterialService.updateRawMaterial(9, { code: "BAN-P-001", costPerUnit: 0.3, origin: "imported" }))
+            .rejects.toMatchObject({ statusCode: 409, key: "errors.raw_material_imported_managed_by_transformation" })
+        expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it("editar una PCI cambia su costo por libra directamente", async () => {
+        const mockUpdate = jest.fn().mockResolvedValue(undefined)
+        mockRawMaterialFindOne.mockImplementation(({ where }: { where: Record<string, unknown> }) => Promise.resolve("code" in where ? null : {
+            id: 4, code: "MAN-IMP", origin: "imported", costPerUnit: "1.2", update: mockUpdate, translations: [] }))
+
+        await rawMaterialService.updateRawMaterial(4, { code: "MAN-IMP", displayName: "MANGO IMPORTADO", costPerUnit: 1.35 })
+
+        expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ origin: "imported", costPerUnit: 1.35 }))
     })
 })

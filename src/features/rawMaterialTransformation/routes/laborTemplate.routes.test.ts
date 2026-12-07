@@ -74,7 +74,7 @@ test("view can read references, lines, saved templates, historical versions and 
 })
 
 test("create and edit have distinct permissions and derive the author from the session", async () => {
-    ;(service.save as jest.Mock).mockResolvedValue({ id: 7 })
+    ;(service.save as jest.Mock).mockResolvedValue({ id: 7, recalculatedTransformations: [] })
     expect((await request(app).post(base).set("Authorization", token(["laborTemplates:create"])).send(body)).status).toBe(201)
     expect(service.save).toHaveBeenCalledWith(undefined, body, 1)
     expect((await request(app).put(`${base}/7`).set("Authorization", token(["laborTemplates:create"])).send(body)).status).toBe(403)

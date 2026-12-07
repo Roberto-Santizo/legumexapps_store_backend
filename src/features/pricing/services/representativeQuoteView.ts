@@ -11,6 +11,7 @@ type Breakdown<Production> = Omit<QuoteCalculation["breakdown"], "production"> &
 
 export function representativeBreakdown<Production>(breakdown: Breakdown<Production>) {
     return {
+        ...(breakdown.deliveryTerm ? { deliveryTerm: breakdown.deliveryTerm } : {}),
         ...(breakdown.order ? { order: breakdown.order } : {}),
         ...(breakdown.production ? { production: breakdown.production } : {}),
         rawMaterials: breakdown.rawMaterials.map(line => ({

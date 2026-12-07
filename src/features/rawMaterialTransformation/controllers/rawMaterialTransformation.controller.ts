@@ -27,9 +27,9 @@ async function show(req: Request, res: Response, next: NextFunction): Promise<vo
     }
 }
 
-async function sources(_req: Request, res: Response, next: NextFunction): Promise<void> {
+async function revisions(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-        res.json({ data: await service.listSources() })
+        res.json({ data: await service.listTransformationRevisions(Number(req.params.id)) })
     } catch (error) {
         next(error)
     }
@@ -37,7 +37,7 @@ async function sources(_req: Request, res: Response, next: NextFunction): Promis
 
 async function preview(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-        res.json({ data: service.previewTransformation(req.body) })
+        res.json({ data: await service.previewTransformation(req.body) })
     } catch (error) {
         next(error)
     }
@@ -45,7 +45,7 @@ async function preview(req: Request, res: Response, next: NextFunction): Promise
 
 async function store(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-        const detail = await service.createTransformation(req.body)
+        const detail = await service.createTransformation(req.body, req.user!.id)
         res.status(201).json({ message: processedMessage(req, detail), data: detail })
     } catch (error) {
         next(error)
@@ -54,7 +54,7 @@ async function store(req: Request, res: Response, next: NextFunction): Promise<v
 
 async function update(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-        const detail = await service.updateTransformation(Number(req.params.id), req.body)
+        const detail = await service.updateTransformation(Number(req.params.id), req.body, req.user!.id)
         res.json({ message: processedMessage(req, detail), data: detail })
     } catch (error) {
         next(error)
@@ -63,11 +63,11 @@ async function update(req: Request, res: Response, next: NextFunction): Promise<
 
 async function recalculate(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-        const detail = await service.recalculateTransformation(Number(req.params.id))
+        const detail = await service.recalculateTransformation(Number(req.params.id), req.user!.id)
         res.json({ message: processedMessage(req, detail), data: detail })
     } catch (error) {
         next(error)
     }
 }
 
-export const rawMaterialTransformationController = { index, show, sources, preview, store, update, recalculate }
+export const rawMaterialTransformationController = { index, show, revisions, preview, store, update, recalculate }

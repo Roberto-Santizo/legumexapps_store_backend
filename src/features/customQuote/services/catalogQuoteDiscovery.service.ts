@@ -1,3 +1,4 @@
+import { Op } from "sequelize"
 import { loadGenericProfiles } from "../../genericPackaging/services/genericPackaging.service"
 import { genericConfigurationOption } from "../../genericPackaging/services/genericQuoteAdapter"
 import Juice from "../../juice/models/Juice.model"
@@ -24,7 +25,8 @@ export async function loadCatalogContext(transaction?: Transaction) {
         { model: SubCategoryTranslation, as: "translations" },
         { model: Category, as: "parentCategory", required: true, where: { isActive: true }, include: [{ model: CategoryTranslation, as: "translations" }] },
     ] })
-    const products = await Product.findAll({ transaction, where: { isActive: true }, include: [{
+    // Borradores del recorrido guiado fuera: su receta a medias no debe clasificar la subcategoría.
+    const products = await Product.findAll({ transaction, where: { isActive: true, [Op.or]: [{ setupStatus: null }, { setupStatus: "complete" }] }, include: [{
         model: ProductRawMaterial, as: "productRawMaterials", required: false, where: { isActive: true }, include: [{
             model: RawMaterial, as: "usedRawMaterial", include: [{ model: Unit, as: "costUnit" }, { model: RawMaterialTranslation, as: "translations" }],
         }],

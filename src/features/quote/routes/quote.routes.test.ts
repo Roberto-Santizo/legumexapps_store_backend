@@ -394,3 +394,15 @@ describe("representative client scope", () => {
         expect(quoteDraftService.upsertFromCalculation).not.toHaveBeenCalled()
     })
 })
+
+test("representative cannot override the SKU delivery term and receives only the resolved commercial term", async () => {
+    const calculation = calculationWith(490.6584)
+    Object.assign(calculation, { palletCostTotal: 385.6584 })
+    Object.assign(calculation.breakdown, { deliveryTerm: "delivered", palletCosts: [{ code: "CD-004", costType: "distribution", lineTotal: 385.6584 }] })
+    ;(quoteService.calculateQuote as jest.Mock).mockResolvedValue(calculation)
+    const res = await request(app).post("/api/quotes/preview").set("Authorization", `Bearer ${salespersonToken}`).send({ productVariantId: 10, requestedPallets: 1, deliveryTerm: "exw", fulfillmentRoute: "direct" })
+    expect(res.status).toBe(200)
+    expect((quoteService.calculateQuote as jest.Mock).mock.calls.at(-1)[0]).not.toHaveProperty("deliveryTerm")
+    expect(res.body.data.breakdown.deliveryTerm).toBe("delivered")
+    expect(JSON.stringify(res.body)).not.toMatch(/CD-00|distribution|palletCost|490\.6584|385\.6584/)
+})

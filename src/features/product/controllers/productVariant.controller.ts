@@ -32,6 +32,13 @@ async function store(req: Request, res: Response, next: NextFunction): Promise<v
     }
 }
 
+async function duplicate(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+        const variant = await productVariantService.duplicate(Number(req.params.id), req.body)
+        res.status(201).json({ message: req.t("success.created", { resource: req.t("resources.ProductVariant") }), data: variant })
+    } catch (error) { next(error) }
+}
+
 async function update(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const productVariantId = Number(req.params.id)
@@ -56,6 +63,7 @@ async function destroy(req: Request, res: Response, next: NextFunction): Promise
 }
 
 export const productVariantController = {
+    duplicate,
     index,
     show,
     store,

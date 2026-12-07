@@ -1,4 +1,5 @@
-import CustomQuote, { CustomQuoteStatus } from "../models/CustomQuote.model"
+import CustomQuote from "../models/CustomQuote.model"
+import type { CustomQuoteStatus } from "../constants/customQuote.constant"
 import Salesperson from "../../salesperson/models/Salesperson.model"
 import { NotFoundError } from "../../../shared/errors/AppError"
 import { businessDayRangeFilter } from "../../../shared/utils/businessTime.util"
@@ -23,6 +24,7 @@ const MONEY_FIELDS = [
     "unitPackagingCost",
     "intermediatePackagingCost",
     "processingCostTotal",
+    "palletCostTotal",
     "palletMaterialCost",
     "percentageCostTotal",
     "transportCost",
@@ -76,7 +78,7 @@ const DETAIL_INCLUDE = [
     ...LIST_INCLUDE,
 ]
 
-function toListItem(customQuote: CustomQuote, language: ContentLanguage, profit: ApprovedQuoteProfit | null): CustomQuoteListItem {
+function toListItem(customQuote: CustomQuote, profit: ApprovedQuoteProfit | null): CustomQuoteListItem {
     const salesperson = customQuote.requestingSalesperson
     return {
         id: customQuote.id,
@@ -99,10 +101,10 @@ function toListItem(customQuote: CustomQuote, language: ContentLanguage, profit:
     }
 }
 
-function toDetail(customQuote: CustomQuote, language: ContentLanguage, profit: ApprovedQuoteProfit | null): CustomQuoteDetail {
-    const money = Object.fromEntries(MONEY_FIELDS.map(field => [field, Number(customQuote[field])])) as Record<MoneyField, number>
+function toDetail(customQuote: CustomQuote, profit: ApprovedQuoteProfit | null): CustomQuoteDetail {
+    const money = Object.fromEntries(MONEY_FIELDS.map(field => [field, Number(field === "palletCostTotal" ? customQuote[field] ?? 0 : customQuote[field])])) as Record<MoneyField, number>
     return {
-        ...toListItem(customQuote, language, profit),
+        ...toListItem(customQuote, profit),
         ...money,
         destinationId: customQuote.destinationId ?? null,
         destinationName: (customQuote.breakdown as { transport?: { displayName?: string } }).transport?.displayName ?? null,
@@ -121,7 +123,7 @@ function toDetail(customQuote: CustomQuote, language: ContentLanguage, profit: A
 // revisión gerencial no aparecen). Rango opcional sobre createdAt (días de Guatemala) y filtro opcional por estado.
 async function listCustomQuotes(
     filters: { startDate?: string; endDate?: string; status?: CustomQuoteStatus } = {},
-    language: ContentLanguage = DEFAULT_CONTENT_LANGUAGE
+    _language: ContentLanguage = DEFAULT_CONTENT_LANGUAGE
 ): Promise<CustomQuoteListItem[]> {
     const createdAtFilter = businessDayRangeFilter(filters.startDate, filters.endDate)
     const profits = await approvedQuoteProfits("customizable")
@@ -135,16 +137,16 @@ async function listCustomQuotes(
         include: LIST_INCLUDE,
         order: [["createdAt", "DESC"]],
     })
-    return customQuotes.map(customQuote => toListItem(customQuote, language, profits.get(customQuote.id)!))
+    return customQuotes.map(customQuote => toListItem(customQuote, profits.get(customQuote.id)!))
 }
 
-async function getCustomQuoteById(id: number, language: ContentLanguage = DEFAULT_CONTENT_LANGUAGE): Promise<CustomQuoteDetail> {
+async function getCustomQuoteById(id: number, _language: ContentLanguage = DEFAULT_CONTENT_LANGUAGE): Promise<CustomQuoteDetail> {
     const customQuote = await CustomQuote.findOne({ where: { id }, include: DETAIL_INCLUDE })
     if (!customQuote) throw new NotFoundError("CustomQuote", id)
     // Solo la revisión de su pedido; sin pedido (registros antiguos) no hay precio aprobado.
     const orderId = (customQuote.breakdown as { order?: { id?: unknown } } | null)?.order?.id
     const profits = typeof orderId === "string" ? await approvedQuoteProfits("customizable", orderId) : new Map<number, ApprovedQuoteProfit>()
-    return toDetail(customQuote, language, profits.get(customQuote.id) ?? null)
+    return toDetail(customQuote, profits.get(customQuote.id) ?? null)
 }
 
 // Solo el estado del seguimiento: el desglose y la configuración congelados nunca se editan.

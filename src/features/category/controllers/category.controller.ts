@@ -72,10 +72,18 @@ async function updateStatus(req: Request, res: Response, next: NextFunction): Pr
 }
 
 export const categoryController = {
+    permanentlyDelete,
     index,
     show,
     store,
     update,
     destroy,
     updateStatus,
+}
+
+async function permanentlyDelete(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+        await categoryService.permanentlyDelete(Number(req.params.id))
+        res.json({ message: req.t("success.permanently_deleted") })
+    } catch (error) { next(error) }
 }

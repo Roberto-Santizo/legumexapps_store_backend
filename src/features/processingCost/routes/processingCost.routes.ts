@@ -8,13 +8,19 @@ import {
     updateProcessingCostSchema,
     processingCostIdParamSchema,
     processingCostQuerySchema,
+    processingCostStatusSchema,
+    processingCostDeleteSchema,
 } from "../schemas/processingCost.schema"
+
+import { catalogIdParamSchema } from "../../../shared/schemas/catalogId.schema"
 
 const processingCostRouter = Router()
 
 processingCostRouter.use(authenticate)
 
 processingCostRouter.get("/", authorize("processingCosts:view"), validate(processingCostQuerySchema, "query"), processingCostController.index)
+processingCostRouter.get("/:id/revisions", authorize("processingCosts:view"), validate(catalogIdParamSchema, "params"), processingCostController.revisions)
+processingCostRouter.patch("/:id/status", authorize("processingCosts:edit"), validate(catalogIdParamSchema, "params"), validate(processingCostStatusSchema), processingCostController.status)
 processingCostRouter.get(
     "/:id",
     authorize("processingCosts:view"),
@@ -33,6 +39,7 @@ processingCostRouter.delete(
     "/:id",
     authorize("processingCosts:delete"),
     validate(processingCostIdParamSchema, "params"),
+    validate(processingCostDeleteSchema),
     processingCostController.destroy
 )
 

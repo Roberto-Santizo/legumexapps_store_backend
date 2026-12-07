@@ -50,3 +50,11 @@ describe("generateUniqueSlug", () => {
         expect(slug).toBe("item")
     })
 })
+
+test("bounded unique slugs reserve room for suffixes without exceeding product schema", async () => {
+    const base = "x".repeat(120)
+    const taken = new Set([base, base.slice(0, 118) + "-2"])
+    const slug = await generateUniqueSlug(base, async candidate => taken.has(candidate), 120)
+    expect(slug).toBe(base.slice(0, 118) + "-3")
+    expect(slug).toHaveLength(120)
+})

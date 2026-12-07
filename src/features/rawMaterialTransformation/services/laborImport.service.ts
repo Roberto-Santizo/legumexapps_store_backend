@@ -36,8 +36,11 @@ async function confirm(buffer: Buffer, previewHash: string, userId: number) {
         const result = await plan(buffer, transaction, now)
         if (result.previewHash !== previewHash) throw new AppError(409, "errors.labor_import_changed")
         if (result.issues.length) throw new BulkImportError(result.issues)
-        for (const entry of result.plans) await laborTemplateService.createInTransaction(entry.input, userId, transaction, now)
-        return { created: result.plans.length, positions: result.summary.positions }
+        for (const entry of result.plans) {
+            if (entry.newLine) await laborTemplateService.createLineInTransaction(entry.newLine, transaction)
+            await laborTemplateService.createInTransaction(entry.input, userId, transaction, now)
+        }
+        return { created: result.plans.length, newLines: result.summary.newLines, positions: result.summary.positions }
     })
 }
 

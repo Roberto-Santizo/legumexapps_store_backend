@@ -3,9 +3,39 @@ import { installPostgresComplements } from "./schemaCreation"
 import { schemaTriggers } from "./schemaExtras"
 import { QueryTypes, type Model, type ModelStatic, type ModelAttributeColumnOptions } from "sequelize"
 
+/** Valores nuevos de un ENUM existente, agregados y CONFIRMADOS antes del sync: PostgreSQL no deja usar un valor
+ *  agregado en la misma transacción (55P04), y las CHECK nuevas lo usan. Solo agrega; nunca quita ni reordena.
+ *  Un ENUM que aún no existe lo crea el sync completo. */
+async function addMissingEnumValues(db: Sequelize): Promise<string[]> {
+    const models = db.modelManager.models as unknown as ModelStatic<Model>[]
+    const wanted = models.flatMap(model => Object.values(model.rawAttributes)
+        .filter(attribute => Array.isArray((attribute.type as { values?: unknown }).values))
+        .map(attribute => ({ type: `enum_${String(model.getTableName())}_${attribute.field}`, values: (attribute.type as unknown as { values: string[] }).values })))
+    const added: string[] = []
+    if (!wanted.length) return added
+    await db.transaction(async transaction => {
+        await db.query("SET LOCAL lock_timeout='5000ms'", { transaction })
+        await db.query("SET LOCAL statement_timeout='60000ms'", { transaction })
+        const rows = await db.query(`SELECT t.typname, e.enumlabel FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+            JOIN pg_enum e ON e.enumtypid=t.oid WHERE n.nspname='public'`, { type: QueryTypes.SELECT, transaction }) as { typname: string; enumlabel: string }[]
+        for (const { type, values } of wanted) {
+            const existing = new Set(rows.filter(row => row.typname === type).map(row => row.enumlabel))
+            if (!existing.size) continue
+            for (const value of values.filter(value => !existing.has(value))) {
+                await db.query(`ALTER TYPE public."${type.replace(/"/g, '""')}" ADD VALUE IF NOT EXISTS '${value.replace(/'/g, "''")}'`, { transaction })
+                existing.add(value)
+                added.push(`${type}.${value}`)
+            }
+        }
+    })
+    return added
+}
+
 /** Explicitly development-only; production continues to verify without DDL. */
 export async function synchronizeDevelopment(db: Sequelize, mode: string): Promise<void> {
     if (mode !== "development") throw Error("Automatic schema synchronization is development-only")
+    const addedEnumValues = await addMissingEnumValues(db)
+    if (addedEnumValues.length) console.log(`[DB] Valores ENUM agregados: ${addedEnumValues.join(", ")}`)
     await db.transaction(async transaction => {
         await db.query("SET LOCAL lock_timeout='5000ms'", {transaction})
         await db.query("SET LOCAL statement_timeout='60000ms'", {transaction})

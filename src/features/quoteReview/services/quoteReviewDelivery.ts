@@ -1,5 +1,5 @@
 import QuoteOrderReview from "../models/QuoteOrderReview.model"
-import type { QuoteReviewDeliveryStatus } from "../models/QuoteOrderReview.model"
+import type { QuoteReviewDeliveryStatus } from "../constants/quoteReview.constant"
 import Salesperson from "../../salesperson/models/Salesperson.model"
 import { emailService } from "../../../shared/services/email.service"
 import type { Translate } from "./quoteReviewNotification"

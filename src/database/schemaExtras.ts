@@ -8,7 +8,9 @@ import { rawMaterialTransformationChecks } from "../features/rawMaterialTransfor
 import { presentationChecks } from "../features/presentation/models/presentation.dbExtras";
 import { juiceChecks } from "../features/juice/models/juice.dbExtras";
 import { genericPackagingChecks, genericPackagingFunctions, genericPackagingTriggers } from "../features/genericPackaging/models/genericPackaging.dbExtras";
-import { productTriggers } from "../features/product/models/product.dbExtras";
+import { productChecks, productTriggers } from "../features/product/models/product.dbExtras";
+import { processingCostChecks } from "../features/processingCost/models/processingCost.dbExtras";
+import { rawMaterialChecks } from "../features/rawMaterial/models/rawMaterial.dbExtras";
 
 export const schemaChecks = [
     ...packagingChecks,
@@ -16,6 +18,9 @@ export const schemaChecks = [
     ...presentationChecks,
     ...juiceChecks,
     ...genericPackagingChecks,
+    ...processingCostChecks,
+    ...rawMaterialChecks,
+    ...productChecks,
 ] as const;
 export const schemaFunctions = [
     ...packagingFunctions,

@@ -154,3 +154,17 @@ test("unsafe database diagnostic identifiers are suppressed", () => {
         log.mockRestore()
     }
 })
+
+test("a CHECK or foreign-key rejection names the rule (422/409) instead of a bare internal error, never values", () => {
+    const secret = "synthetic-row-value"
+    const check = Object.assign(new Error(secret), { sql: "", code: "23514", constraint: "transformationLineCapacities_values_check", detail: secret })
+    const res = fakeRes()
+    errorHandler(new DatabaseError(check), fakeReq(), res, next)
+    expect(res.status).toHaveBeenCalledWith(422)
+    expect(res.json).toHaveBeenCalledWith({ message: "errors.database_check_violation" })
+    const reference = Object.assign(new Error(secret), { sql: "", code: "23503", constraint: "evil name; drop" })
+    const conflict = fakeRes()
+    errorHandler(new DatabaseError(reference), fakeReq(), conflict, next)
+    expect(conflict.status).toHaveBeenCalledWith(409)
+    expect(JSON.stringify((conflict.json as jest.Mock).mock.calls)).not.toContain(secret)
+})

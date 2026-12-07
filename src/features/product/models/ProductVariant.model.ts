@@ -73,6 +73,20 @@ class ProductVariant extends BaseCatalogModel {
     })
     declare usesPalletKit: boolean
 
+    // Forma de surtido por defecto (la cotización del admin puede cambiarla): "direct" = PCT, sale de la
+    // línea directo al contenedor, sin reempaque; "warehouse" = desde bodega (PCS / PCI / mezcla), pasa una
+    // vez por la plantilla de reempaque. "direct" conserva el costeo anterior a esta columna. Un SKU cuya
+    // receta tiene materia prima importada no puede ser "direct". Ver CHECK productVariants_fulfillmentRoute_check.
+    @Column({
+        type: DataType.STRING(20),
+        allowNull: false,
+        defaultValue: "direct"
+    })
+    declare defaultFulfillmentRoute: "direct" | "warehouse"
+
+    @Column({ type: DataType.STRING(20), allowNull: false, defaultValue: "exw" })
+    declare defaultDeliveryTerm: "exw" | "delivered"
+
     @BelongsTo(() => Product, "productId")
     declare parentProduct: Product
 

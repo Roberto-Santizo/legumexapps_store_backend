@@ -1,7 +1,3 @@
-import { Table, Column, DataType, HasMany } from "sequelize-typescript"
-import BaseCatalogModel from "../../../shared/base-model/BaseCatalogModel"
-import Product from "../../product/models/Product.model"
-
 jest.mock("../../../config/env", () => ({
     env: { jwtSecret: "test-secret", jwtExpiresIn: "1h" }
 }))

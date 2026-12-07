@@ -1,5 +1,5 @@
 import QuoteOrderReview from "../models/QuoteOrderReview.model"
-import type { QuoteReviewNotificationStatus } from "../models/QuoteOrderReview.model"
+import type { QuoteReviewNotificationStatus } from "../constants/quoteReview.constant"
 import Salesperson from "../../salesperson/models/Salesperson.model"
 import { emailService } from "../../../shared/services/email.service"
 import { env } from "../../../config/env"

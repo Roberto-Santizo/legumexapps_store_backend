@@ -2,33 +2,13 @@ import { Table, Column, DataType, ForeignKey, BelongsTo, Model } from "sequelize
 import Salesperson from "../../salesperson/models/Salesperson.model";
 import Client from "../../client/models/Client.model";
 import User from "../../accessControl/user/models/User.model";
+import { QUOTE_ORDER_REVIEW_STATUSES, QUOTE_REVIEW_NOTIFICATION_STATUSES, QUOTE_REVIEW_DELIVERY_STATUSES, QUOTE_REVIEW_DELIVERY_RECIPIENTS } from "../constants/quoteReview.constant"
+import type { QuoteOrderReviewStatus, QuoteReviewNotificationStatus, QuoteReviewDeliveryStatus, QuoteReviewDeliveryRecipients } from "../constants/quoteReview.constant"
 
 // Revisión gerencial de un PEDIDO (todas las líneas con el mismo breakdown.order.id, en `quotes` y en
 // `customQuotes`): gerencia define una ganancia por libra y el sistema calcula el precio final. Tabla
 // aparte a propósito: no toca las cotizaciones guardadas (su costo congelado sigue intacto) ni las
 // métricas que las leen. Una fila por pedido.
-// pending = el representante lo envió a revisión; approved = ganancia definida y precio final calculado
-// (los pedidos del admin nacen aprobados: el admin define su ganancia al cotizar); rejected = gerencia lo
-// rechazó con un motivo. approved y rejected son finales: el representante empieza otro pedido.
-export const QUOTE_ORDER_REVIEW_STATUSES = ["pending", "approved", "rejected"] as const;
-export type QuoteOrderReviewStatus = typeof QUOTE_ORDER_REVIEW_STATUSES[number];
-
-// Aviso por correo a gerencia: el estado de la revisión nunca depende de él (un aviso fallido se
-// reenvía desde el admin). not_required = pedido del admin, que no se envía a revisión.
-export const QUOTE_REVIEW_NOTIFICATION_STATUSES = ["pending", "sent", "failed", "not_configured", "not_required"] as const;
-export type QuoteReviewNotificationStatus = typeof QUOTE_REVIEW_NOTIFICATION_STATUSES[number];
-
-// Envío de la cotización comercial (PDF con el precio final), que gerencia autoriza de forma explícita:
-// aprobar nunca la envía sola. pending = todavía no se envió; sending = un proceso tomó el envío (evita
-// duplicados); not_required = pedido del admin, que envía su PDF por su cuenta. Un envío fallido no
-// deshace la aprobación: gerencia lo reintenta. Solo hay un envío exitoso por pedido.
-export const QUOTE_REVIEW_DELIVERY_STATUSES = ["pending", "sending", "sent", "failed", "not_required"] as const;
-export type QuoteReviewDeliveryStatus = typeof QUOTE_REVIEW_DELIVERY_STATUSES[number];
-
-// A quién autorizó gerencia enviar la cotización comercial: solo al representante, o al representante
-// con copia al cliente.
-export const QUOTE_REVIEW_DELIVERY_RECIPIENTS = ["representative", "representative_and_client"] as const;
-export type QuoteReviewDeliveryRecipients = typeof QUOTE_REVIEW_DELIVERY_RECIPIENTS[number];
 
 @Table({
     tableName: "quoteOrderReviews",

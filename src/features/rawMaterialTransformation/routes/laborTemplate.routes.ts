@@ -1,3 +1,4 @@
+import { catalogIdParamSchema } from "../../../shared/schemas/catalogId.schema"
 import { Router } from "express"
 import multer from "multer"
 import { authenticate } from "../../../shared/middlewares/authenticate"
@@ -23,5 +24,7 @@ router.get("/:id/revisions", authorize("laborTemplates:view"), validate(laborTem
 router.get("/:id/revisions/:revision", authorize("laborTemplates:view"), validate(laborRevisionParamSchema, "params"), controller.revision)
 router.get("/:id", authorize("laborTemplates:view"), validate(laborTemplateIdSchema, "params"), controller.show)
 router.put("/:id", authorize("laborTemplates:edit"), validate(laborTemplateIdSchema, "params"), validate(saveLaborTemplateSchema), controller.save)
+
+router.delete("/:id/permanent", authorize("laborTemplates:delete"), validate(catalogIdParamSchema, "params"), controller.permanentlyDelete)
 
 export default router

@@ -5,8 +5,9 @@ import { buildOrderProfit, buildProfitLine, parseProfitPerPound } from "./quoteP
 const banana = { totalCost: 1234.5678, netWeightGrams: 454, totalUnits: 2000 }
 
 describe("buildProfitLine", () => {
-    it("ganancia = monto por libra × libras netas (peso neto × unidades); precio final = costo + ganancia", () => {
-        expect(buildProfitLine(banana, 0.25)).toEqual({ netPounds: 2001.798974, profitPerPound: 0.25, profitTotal: 500.4497, finalPrice: 1735.0175 })
+    it("precio final = costo + monto por libra × libras netas, hacia arriba al centavo; ganancia = precio − costo", () => {
+        // 1234.5678 + 0.25 × 2001.7989735… = 1735.01754… → 1735.02; ganancia 500.4522 (absorbe < 1 centavo).
+        expect(buildProfitLine(banana, 0.25)).toEqual({ netPounds: 2001.798974, profitPerPound: 0.25, profitTotal: 500.4522, finalPrice: 1735.02 })
     })
 
     it("una libra exacta por unidad: la ganancia es monto × unidades", () => {
@@ -17,12 +18,15 @@ describe("buildProfitLine", () => {
         expect(buildProfitLine({ totalCost: "1234.5678", netWeightGrams: "454", totalUnits: 2000 }, "0.25")).toEqual(buildProfitLine(banana, 0.25))
     })
 
-    it("ganancia 0 = vender a costo: el precio final es exactamente el costo", () => {
-        expect(buildProfitLine(banana, 0)).toMatchObject({ profitTotal: 0, finalPrice: 1234.5678 })
+    it("ganancia 0 = vender a costo: el precio sube al centavo siguiente, nunca queda bajo el costo", () => {
+        expect(buildProfitLine(banana, 0)).toMatchObject({ profitTotal: 0.0022, finalPrice: 1234.57 })
+        // Con el redondeo normal 1234.5641 bajaría a 1234.56, por debajo del costo.
+        expect(buildProfitLine({ ...banana, totalCost: 1234.5641 }, 0)).toMatchObject({ profitTotal: 0.0059, finalPrice: 1234.57 })
+        expect(buildProfitLine({ ...banana, totalCost: 1234.56 }, 0)).toMatchObject({ profitTotal: 0, finalPrice: 1234.56 })
     })
 
     it("jugos: misma fórmula con el peso neto de su presentación (12 oz ≈ 355 g)", () => {
-        expect(buildProfitLine({ totalCost: 209.35, netWeightGrams: 355, totalUnits: 546 }, 0.1)).toMatchObject({ netPounds: 427.322351, profitTotal: 42.7322, finalPrice: 252.0822 })
+        expect(buildProfitLine({ totalCost: 209.35, netWeightGrams: 355, totalUnits: 546 }, 0.1)).toMatchObject({ netPounds: 427.322351, profitTotal: 42.74, finalPrice: 252.09 })
     })
 
     it("nunca modifica la línea de entrada (el costo congelado queda intacto)", () => {
@@ -60,9 +64,9 @@ describe("buildOrderProfit", () => {
         const order = buildOrderProfit([banana, juice], "0.25")
         expect(order.lines).toEqual([buildProfitLine(banana, 0.25), buildProfitLine(juice, 0.25)])
         expect(order).toMatchObject({ profitPerPound: 0.25, totalCost: 1443.9178, netPounds: 2429.121325 })
-        // 500.4497 + 106.8306 (cada línea ya redondeada) y 1443.9178 + 607.2803.
-        expect(order.profitTotal).toBe(607.2803)
-        expect(order.finalPrice).toBe(2051.1981)
+        // Líneas 1735.02 + 316.19 (cada una ya en centavos) y ganancias 500.4522 + 106.84.
+        expect(order.profitTotal).toBe(607.2922)
+        expect(order.finalPrice).toBe(2051.21)
     })
 
     it("una línea sin peso neto invalida todo el pedido: nunca un precio parcial", () => {

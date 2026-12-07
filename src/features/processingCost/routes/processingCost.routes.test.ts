@@ -10,6 +10,8 @@ jest.mock("../services/processingCost.service", () => ({
         createProcessingCost: jest.fn(),
         updateProcessingCost: jest.fn(),
         deleteProcessingCost: jest.fn(),
+        getProcessingCostRevisions: jest.fn(),
+        setProcessingCostStatus: jest.fn(),
     }
 }))
 
@@ -99,7 +101,7 @@ describe("processingCostRouter (HTTP) — RBAC cableado en la ruta real", () => 
             displayName: "Energía",
             value: 0.15,
             calculationType: "per_weight",
-        })
+        }, 1)
     })
 
     it("PUT /:id sin 'processingCosts:edit' -> 403", async () => {
@@ -119,5 +121,44 @@ describe("processingCostRouter (HTTP) — RBAC cableado en la ruta real", () => 
 
         expect(res.status).toBe(400)
         expect(processingCostService.deleteProcessingCost).not.toHaveBeenCalled()
+    })
+})
+
+describe("processing cost revisions and status HTTP contracts", () => {
+    test("inactive admin listing is opt-in and rejects invalid flags", async () => {
+        const auth = { Authorization: `Bearer ${staffToken(["processingCosts:view"])}` }
+        expect((await request(app).get("/api/processing-costs?includeInactive=true").set(auth)).status).toBe(200)
+        expect(processingCostService.listProcessingCosts).toHaveBeenLastCalledWith(expect.any(Object), undefined, true)
+        expect((await request(app).get("/api/processing-costs?includeInactive=anything").set(auth)).status).toBe(400)
+    })
+    test.each([{ permissions: [] }, { permissions: ["processingCosts:edit"] }, { permissions: ["products:view"] }])("history requires view permission: %o", async ({ permissions }) => {
+        const res = await request(app).get("/api/processing-costs/1/revisions").set("Authorization", `Bearer ${staffToken(permissions)}`)
+        expect(res.status).toBe(403)
+    })
+    test("history is authenticated and protected by processingCosts:view", async () => {
+        expect((await request(app).get("/api/processing-costs/1/revisions")).status).toBe(401)
+        ;(processingCostService.getProcessingCostRevisions as jest.Mock).mockResolvedValue([])
+        const res = await request(app).get("/api/processing-costs/1/revisions").set("Authorization", `Bearer ${staffToken(["processingCosts:view"])}`)
+        expect(res.status).toBe(200)
+        expect(res.body.data).toEqual([])
+        expect(processingCostService.getProcessingCostRevisions).toHaveBeenCalledWith(1)
+    })
+    test.each(["0", "-1", "abc", "1.5"])("history rejects invalid parent %s", async id => {
+        expect((await request(app).get(`/api/processing-costs/${id}/revisions`).set("Authorization", `Bearer ${staffToken(["processingCosts:view"])}`)).status).toBe(400)
+    })
+    test("create takes actor from authentication and validates the optional reason", async () => {
+        const input = { displayName: "Synthetic cost", value: 0.18521076, calculationType: "per_weight", currency: "GTQ", reason: " New rate " }
+        const auth = { Authorization: `Bearer ${staffToken(["processingCosts:create"])}` }
+        expect((await request(app).post("/api/processing-costs").set(auth).send({ ...input, createdById: 999 })).status).toBe(201)
+        expect(processingCostService.createProcessingCost).toHaveBeenLastCalledWith({ ...input, reason: "New rate" }, 1)
+        expect((await request(app).post("/api/processing-costs").set(auth).send({ ...input, reason: "x".repeat(501) })).status).toBe(400)
+    })
+    test("status requires edit and passes the trusted actor and reason", async () => {
+        const path = "/api/processing-costs/1/status"
+        expect((await request(app).patch(path).set("Authorization", `Bearer ${staffToken(["processingCosts:view"])}`).send({ isActive: false })).status).toBe(403)
+        ;(processingCostService.setProcessingCostStatus as jest.Mock).mockResolvedValue({ id: 1, isActive: false })
+        const res = await request(app).patch(path).set("Authorization", `Bearer ${staffToken(["processingCosts:edit"])}`).send({ isActive: false, reason: "Retired" })
+        expect(res.status).toBe(200)
+        expect(processingCostService.setProcessingCostStatus).toHaveBeenCalledWith(1, false, 1, "Retired")
     })
 })

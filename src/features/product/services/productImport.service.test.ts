@@ -446,7 +446,6 @@ describe("productImportService.buildProductImportTemplate", () => {
         (PackagingGroup.findAll as jest.Mock).mockResolvedValue([{ displayName: "Opciones reales" }])
         const buffer = await productImportService.buildProductImportTemplate()
         const workbook = new ExcelJS.Workbook()
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mismo cast que excelImport.util.ts
         await workbook.xlsx.load(buffer as any)
         const headerRow = workbook.worksheets[0].getRow(1).values as unknown[]
 
@@ -526,6 +525,7 @@ describe("carga inicial conjunta", () => {
     const noWrites = () => {
         for (const model of [Product, ProductTranslation, ProductVariant, UnitMaterial, IntermediateMaterial, PalletMaterial]) expect(model.create).not.toHaveBeenCalled()
     }
+    // Real template generation plus HTTP upload and XLSX parsing exceed the default timeout under coverage.
     it.each([false, true])("fills the real template and previews products/materials over HTTP (fallback=%s)", async fallback => {
         const workbook = await loadWorkbookFromBuffer(await productImportService.buildProductImportTemplate())
         expect(workbook.worksheets.map(sheet => sheet.name)).toEqual([INITIAL_PRODUCT_SHEET, INITIAL_PACKAGING_SHEET, "INSTRUCCIONES", "CATALOGOS"])
@@ -548,7 +548,7 @@ describe("carga inicial conjunta", () => {
         expect(response.body.data.summary).toMatchObject({ products: 1, variants: 1, pallet: 1, errors: 0 })
         expect(response.body.data.materials[0]).toMatchObject({ quantity: 1, quantityBasis: "per_box" })
         noWrites()
-    })
+    }, 15_000)
     it("fallback keeps product and packaging formulas visible to business validation", async () => {
         const workbook = await loadWorkbookFromBuffer(await combinedExcel([material()]))
         workbook.getWorksheet(INITIAL_PRODUCT_SHEET)!.getCell("D2").value = { formula: "1+1", result: 2 }

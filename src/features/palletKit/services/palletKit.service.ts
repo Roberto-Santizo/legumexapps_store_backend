@@ -64,9 +64,14 @@ export function palletKitOptions(kit: { type: PalletKitType; options: Packaging[
 async function getKit() {
     const rows = await PalletKitMaterial.findAll({ include: [{ model: Packaging, as: "packaging" }], order: [["id", "ASC"]] })
     const kit = PALLET_KIT_TYPES.map(type => ({ type, materials: rows.map(row => row.packaging).filter(usableKitMaterial).filter(material => material.materialType === type) }))
+    const overrides = rows.flatMap(row => (row.palletClientIds ?? []).map(clientId => ({ clientId, packagingId: row.packaging.id })))
+    // Nombre del cliente en cada regla: así quien solo puede ver el kit sabe qué tarima usa cada cliente.
+    const names = overrides.length
+        ? new Map((await Client.findAll({ attributes: ["id", "name"], where: { id: overrides.map(row => row.clientId) } })).map(client => [client.id as number, client.name]))
+        : new Map<number, string>()
     return { types: kit, complete: kit.every(part => part.materials.length > 0),
         palletRules: { defaultPackagingId: rows.find(row => row.palletClientIds?.length === 0)?.packaging.id ?? null,
-            overrides: rows.flatMap(row => (row.palletClientIds ?? []).map(clientId => ({ clientId, packagingId: row.packaging.id }))) } }
+            overrides: overrides.map(row => ({ ...row, clientName: names.get(row.clientId) ?? null })) } }
 }
 
 async function ruleClients() {

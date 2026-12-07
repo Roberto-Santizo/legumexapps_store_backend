@@ -5,11 +5,11 @@ jest.mock("../services/rawMaterialTransformation.service", () => ({
     rawMaterialTransformationService: {
         listTransformations: jest.fn(),
         getTransformationById: jest.fn(),
-        listSources: jest.fn(),
         previewTransformation: jest.fn(),
         createTransformation: jest.fn(),
         updateTransformation: jest.fn(),
         recalculateTransformation: jest.fn(),
+        listTransformationRevisions: jest.fn(),
     }
 }))
 
@@ -37,6 +37,15 @@ const detail = { id: 7, processedCode: "BAN-P-001", processedCostUsd: 0.22668685
 beforeEach(() => jest.resetAllMocks())
 
 describe("rawMaterialTransformationRouter (HTTP)", () => {
+    test("cost history needs view permission and a numeric id", async () => {
+        (service.listTransformationRevisions as jest.Mock).mockResolvedValue([{ revision: 1, reason: "Creación" }])
+        expect((await request(app).get("/api/raw-material-transformations/7/revisions").set("Authorization", token(["rawMaterials:view"]))).status).toBe(403)
+        expect((await request(app).get("/api/raw-material-transformations/abc/revisions").set("Authorization", token(ALL))).status).toBe(400)
+        const res = await request(app).get("/api/raw-material-transformations/7/revisions").set("Authorization", token(["rawMaterialTransformations:view"]))
+        expect([res.status, res.body.data]).toEqual([200, [{ revision: 1, reason: "Creación" }]])
+        expect(service.listTransformationRevisions).toHaveBeenCalledWith(7)
+    })
+
     test("401 without a token and with a salesperson token", async () => {
         expect((await request(app).get("/api/raw-material-transformations")).status).toBe(401)
         const salesperson = jwt.sign({ sub: 1, type: "customer" }, "test-secret")
@@ -49,16 +58,14 @@ describe("rawMaterialTransformationRouter (HTTP)", () => {
         expect(service.listTransformations).not.toHaveBeenCalled()
     })
 
-    test("view can list (with search/pagination), read, list sources and preview, but not create or edit", async () => {
+    test("view can list (with search/pagination), read and preview, but not create or edit", async () => {
         (service.listTransformations as jest.Mock).mockResolvedValue({ data: [] });
         (service.getTransformationById as jest.Mock).mockResolvedValue(detail);
-        (service.listSources as jest.Mock).mockResolvedValue([]);
         (service.previewTransformation as jest.Mock).mockReturnValue({ processedCostUsd: 1 })
         const view = token(["rawMaterialTransformations:view"])
         expect((await request(app).get("/api/raw-material-transformations?page=2&search=ban").set("Authorization", view)).status).toBe(200)
         expect(service.listTransformations).toHaveBeenCalledWith({ page: 2, limit: undefined }, "ban")
         expect((await request(app).get("/api/raw-material-transformations/7").set("Authorization", view)).status).toBe(200)
-        expect((await request(app).get("/api/raw-material-transformations/sources").set("Authorization", view)).status).toBe(200)
         expect(service.getTransformationById).toHaveBeenCalledTimes(1)
         expect((await request(app).post("/api/raw-material-transformations/preview").set("Authorization", view).send(calculation)).status).toBe(200)
         expect((await request(app).post("/api/raw-material-transformations").set("Authorization", view).send(body)).status).toBe(403)
@@ -74,7 +81,8 @@ describe("rawMaterialTransformationRouter (HTTP)", () => {
         expect(res.body.data).toEqual(detail)
         expect(res.body.message).toContain("BAN-P-001")
         expect(res.body.message).toContain("0.2267")
-        expect(service.createTransformation).toHaveBeenCalledWith(expect.objectContaining({ processedCode: "BAN-P-001", costs: calculation.costs }))
+        // El autor sale del token, nunca del cuerpo.
+        expect(service.createTransformation).toHaveBeenCalledWith(expect.objectContaining({ processedCode: "BAN-P-001", costs: calculation.costs }), 1)
     })
 
     test("the client can never send a final cost: unknown keys are rejected (strict)", async () => {
@@ -107,9 +115,9 @@ describe("rawMaterialTransformationRouter (HTTP)", () => {
         (service.updateTransformation as jest.Mock).mockResolvedValue(detail);
         (service.recalculateTransformation as jest.Mock).mockResolvedValue(detail)
         expect((await request(app).put("/api/raw-material-transformations/7").set("Authorization", token(ALL)).send(body)).status).toBe(200)
-        expect(service.updateTransformation).toHaveBeenCalledWith(7, expect.objectContaining({ unprocessedCode: "BAN-001" }))
+        expect(service.updateTransformation).toHaveBeenCalledWith(7, expect.objectContaining({ unprocessedCode: "BAN-001" }), 1)
         expect((await request(app).post("/api/raw-material-transformations/7/recalculate").set("Authorization", token(ALL))).status).toBe(200)
-        expect(service.recalculateTransformation).toHaveBeenCalledWith(7)
+        expect(service.recalculateTransformation).toHaveBeenCalledWith(7, 1)
         expect((await request(app).put("/api/raw-material-transformations/abc").set("Authorization", token(ALL)).send(body)).status).toBe(400)
     })
 

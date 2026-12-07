@@ -1,8 +1,10 @@
 import "reflect-metadata"
 jest.mock("../models/PalletKitMaterial.model", () => ({ __esModule: true, default: { findAll: jest.fn(), findOne: jest.fn(), create: jest.fn(), destroy: jest.fn(), sequelize: { transaction: jest.fn(async work => work({})), query: jest.fn() } } }))
+jest.mock("../../client/models/Client.model", () => ({ __esModule: true, default: { findAll: jest.fn() } }))
 jest.mock("../../packaging/models/Packaging.model", () => ({ __esModule: true, default: { findAll: jest.fn(), findByPk: jest.fn() } }))
 import PalletKitMaterial from "../models/PalletKitMaterial.model"
 import Packaging from "../../packaging/models/Packaging.model"
+import Client from "../../client/models/Client.model"
 import { loadPalletKit, palletKitService, kitForClient, palletKitLines } from "./palletKit.service"
 
 const material = (id: number, materialType: string, overrides: Record<string, unknown> = {}) => ({ id, displayName: `M${id}`, isActive: true, classification: "generic", packagingRole: "pallet", materialType,
@@ -62,4 +64,16 @@ it("removing deletes the assignment; candidates exclude materials already in the
     jest.mocked(PalletKitMaterial.findAll).mockResolvedValue([{ packagingId: 1 }] as never)
     jest.mocked(Packaging.findAll).mockResolvedValue([material(1, "TARIMA"), material(2, "TARIMA"), material(3, "STRETCH", { unitCost: null })] as never)
     expect((await palletKitService.listCandidates()).map(row => row.id)).toEqual([2])
+})
+
+
+it("returns the saved pallet rules with each client's name so viewers know which pallet applies", async () => {
+    jest.mocked(PalletKitMaterial.findAll).mockResolvedValue([
+        { packaging: material(1, "TARIMA"), palletClientIds: [] },
+        { packaging: material(2, "TARIMA"), palletClientIds: [77, 78] },
+    ] as never)
+    jest.mocked(Client.findAll).mockResolvedValue([{ id: 77, name: "HEB" }] as never)
+    const { palletRules } = await palletKitService.getKit()
+    expect(palletRules.defaultPackagingId).toBe(1)
+    expect(palletRules.overrides).toEqual([{ clientId: 77, packagingId: 2, clientName: "HEB" }, { clientId: 78, packagingId: 2, clientName: null }])
 })

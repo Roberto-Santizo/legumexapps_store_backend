@@ -2,6 +2,9 @@ import { Table, Column, DataType, ForeignKey, BelongsTo, HasMany, Model } from "
 import RawMaterial from "../../rawMaterial/models/RawMaterial.model"
 import UnprocessedRawMaterial from "./UnprocessedRawMaterial.model"
 import RawMaterialTransformationCost from "./RawMaterialTransformationCost.model"
+import RawMaterialTransformationRevision from "./RawMaterialTransformationRevision.model"
+import type { OperationSnapshot } from "../schemas/transformationOperation.schema"
+import type { TransformationQuantitySnapshot } from "../schemas/transformationQuantity.schema"
 
 // Origen (sin procesar) -> registro procesado del catálogo rawMaterials, con los datos y el
 // desglose que produjeron su costo. Cada materia prima del catálogo tiene como máximo una
@@ -16,6 +19,27 @@ import RawMaterialTransformationCost from "./RawMaterialTransformationCost.model
     ]
 })
 class RawMaterialTransformation extends Model {
+    // Revisión vigente del costo (sube en cada guardado o recálculo; ver rawMaterialTransformationRevisions).
+    // 0 = registro anterior al historial. Se usa también como versión esperada al editar.
+    @Column({
+        type: DataType.INTEGER,
+        allowNull: false,
+        defaultValue: 0
+    })
+    declare revision: number
+
+    @Column({
+        type: DataType.JSONB,
+        allowNull: true
+    })
+    declare quantitySnapshot: TransformationQuantitySnapshot | null
+
+    @Column({
+        type: DataType.JSONB,
+        allowNull: true
+    })
+    declare operationSnapshot: OperationSnapshot | null
+
     @ForeignKey(() => UnprocessedRawMaterial)
     @Column({
         type: DataType.INTEGER,
@@ -105,6 +129,12 @@ class RawMaterialTransformation extends Model {
         onDelete: "CASCADE"
     })
     declare costs: RawMaterialTransformationCost[]
+
+    @HasMany(() => RawMaterialTransformationRevision, {
+        foreignKey: "transformationId",
+        onDelete: "CASCADE"
+    })
+    declare revisions: RawMaterialTransformationRevision[]
 }
 
 export default RawMaterialTransformation

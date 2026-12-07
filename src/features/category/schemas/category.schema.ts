@@ -11,7 +11,8 @@ const categoryTranslationInputSchema = z.object({
 export const createCategorySchema = z.object({
     displayName: z.string().trim().min(1).max(80),
     fullDescription: z.string().trim().optional(),
-    image: imageInputSchema,
+    // Opcional, igual que en subcategorías: los catálogos internos o de prueba no necesitan foto.
+    image: imageInputSchema.nullable().optional(),
     translations: z.object({ en: categoryTranslationInputSchema.optional() }).optional(),
 })
 

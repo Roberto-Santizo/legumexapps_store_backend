@@ -1,4 +1,5 @@
 import type { ParsedWorkbook, ParsedRow, ParsedWorksheet } from "../../../shared/utils/parsedWorkbook"
+import { parseExactNumber } from "../../../shared/utils/exactNumber.util"
 import { Op, Transaction, WhereOptions } from "sequelize"
 import ExcelJS from "exceljs"
 import Packaging from "../models/Packaging.model"
@@ -203,7 +204,7 @@ function buildPackagingImportCandidate(fields: {
         code: fields.rawCode === null || String(fields.rawCode).trim() === "" ? undefined : String(fields.rawCode).trim(),
         displayName: typeof fields.rawDisplayName === "string" ? fields.rawDisplayName.trim() : fields.rawDisplayName,
         packagingRole: fields.resolvedRole,
-        unitCost: fields.rawUnitCost === null || fields.rawUnitCost === "" ? undefined : Number(fields.rawUnitCost),
+        unitCost: fields.rawUnitCost === null || fields.rawUnitCost === "" ? undefined : parseExactNumber(fields.rawUnitCost),
     }
 }
 
@@ -320,7 +321,7 @@ function processPackagingImportRow(
     const volumePricing: Partial<Record<keyof typeof packagingVolumePricingFields, number>> = {}
     for (const field of Object.keys(packagingVolumePricingFields) as (keyof typeof packagingVolumePricingFields)[]) {
         const raw = readImportCell(row, columnIndexByField.get(field))
-        if (raw != null && String(raw).trim() !== "") volumePricing[field] = Number(raw)
+        if (raw != null && String(raw).trim() !== "") volumePricing[field] = parseExactNumber(raw)
     }
     const candidate = { ...baseCandidate, displayNameEn, classification: classifications[classificationKey] ?? classificationKey, materialType: palletType ?? levelType,
         ...volumePricing,
@@ -334,7 +335,6 @@ function processPackagingImportRow(
         return null
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- rowIssues vacío arriba garantiza que zod sí validó
     return finalizePackagingImportCandidate(
         validated!, rowNumber, firstRowByNormalizedName, firstRowByNormalizedCode, existingCodesByNormalized, rowIssues
     )

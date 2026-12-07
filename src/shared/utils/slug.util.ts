@@ -32,14 +32,16 @@ function trimHyphens(value: string): string {
  */
 export async function generateUniqueSlug(
     baseText: string,
-    isTaken: (candidate: string) => Promise<boolean>
+    isTaken: (candidate: string) => Promise<boolean>,
+    maxLength?: number
 ): Promise<string> {
-    const base = slugify(baseText) || "item"
+    const base = (slugify(baseText) || "item").slice(0, maxLength)
     let candidate = base
     let suffix = 2
 
     while (await isTaken(candidate)) {
-        candidate = `${base}-${suffix}`
+        const ending = `-${suffix}`
+        candidate = `${base.slice(0, maxLength === undefined ? undefined : maxLength - ending.length)}${ending}`
         suffix += 1
     }
 

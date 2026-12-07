@@ -1,14 +1,22 @@
+import { productHasImportedRawMaterial } from "./productFulfillment"
+import ProductVariantPalletMaterial from "../models/ProductVariantPalletMaterial.model"
+import ProductVariantIntermediateMaterial from "../models/ProductVariantIntermediateMaterial.model"
+import ProductVariantUnitMaterial from "../models/ProductVariantUnitMaterial.model"
+import ProductIngredient from "../models/ProductIngredient.model"
+import ProductRawMaterial from "../models/ProductRawMaterial.model"
+import { permanentlyDeleteCatalog } from "../../../shared/services/permanentCatalogDelete"
 import Juice from "../../juice/models/Juice.model"
 import { literal, Op, WhereOptions } from "sequelize"
 import Product from "../models/Product.model"
 import ProductVariant from "../models/ProductVariant.model"
 import ProductTranslation from "../models/ProductTranslation.model"
 import Client from "../../client/models/Client.model"
-import { NotFoundError } from "../../../shared/errors/AppError"
+import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { CreateProductInput, UpdateProductInput, ProductTranslationInput } from "../schemas/product.schema"
 import { generateUniqueSlug } from "../../../shared/utils/slug.util"
 import { resolveCatalogImage } from "../../../shared/utils/catalogImage.util"
 import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { duplicateProduct } from "./productDuplication.service"
 
 const IMAGE_FOLDER = "products"
 
@@ -77,7 +85,8 @@ async function createProduct(input: CreateProductInput): Promise<Product> {
         return !!existing
     })
     const imageUrl = await resolveCatalogImage(null, image, IMAGE_FOLDER)
-    const product = await Product.create({ ...rest, urlSlug, imageUrl: imageUrl ?? null })
+    // Con supplyRoute viene del recorrido guiado: nace en borrador y no se cotiza hasta completarlo.
+    const product = await Product.create({ ...rest, urlSlug, imageUrl: imageUrl ?? null, ...(rest.supplyRoute ? { setupStatus: "draft" } : {}) })
     await syncEnglishTranslation(product.id, translations?.en)
     return findActiveProduct(product.id)
 }
@@ -86,8 +95,12 @@ async function updateProduct(id: number, input: UpdateProductInput): Promise<Pro
     const product = await findActiveProduct(id)
     const { image, translations, ...rest } = input
     if (rest.clientId) await assertClientExists(rest.clientId)
+    // Cambiar cómo se obtiene el producto cambia la forma de surtido de todos sus SKU (una sola decisión).
+    const routeChanged = rest.supplyRoute !== undefined && rest.supplyRoute !== product.supplyRoute
+    if (routeChanged && rest.supplyRoute === "direct" && await productHasImportedRawMaterial(id)) throw new AppError(422, "errors.fulfillment_direct_with_imported")
     const imageUrl = await resolveCatalogImage(product.imageUrl, image, IMAGE_FOLDER)
     await product.update({ ...rest, ...(imageUrl !== undefined ? { imageUrl } : {}) })
+    if (routeChanged) await ProductVariant.update({ defaultFulfillmentRoute: rest.supplyRoute }, { where: { productId: id } })
     await syncEnglishTranslation(id, translations?.en)
     return findActiveProduct(id)
 }
@@ -109,10 +122,24 @@ async function setProductStatus(id: number, isActive: boolean): Promise<Product>
 }
 
 export const productService = {
+    permanentlyDelete,
+    duplicate: duplicateProduct,
     listProducts,
     getProductById,
     createProduct,
     updateProduct,
     deleteProduct,
     setProductStatus,
+}
+
+async function permanentlyDelete(id: number): Promise<void> {
+    await permanentlyDeleteCatalog({ model: Product, id, resource: "Product", owned: [
+            { model: ProductTranslation, foreignKey: "productId" }, { model: ProductRawMaterial, foreignKey: "productId" }, { model: ProductIngredient, foreignKey: "productId" },
+            { model: ProductVariant, foreignKey: "productId", children: [
+                { model: ProductVariantUnitMaterial, foreignKey: "productVariantId" }, { model: ProductVariantIntermediateMaterial, foreignKey: "productVariantId" }, { model: ProductVariantPalletMaterial, foreignKey: "productVariantId" },
+            ] },
+        ], references: [
+            { model: Product, idKeys: ["productId"], objectKeys: ["product"] },
+            { model: ProductVariant, idKeys: ["productVariantId", "sourceProductVariantId", "fromVariantId", "variantId"], objectKeys: ["productVariant", "variant"], codeAttribute: "skuCode", codeKeys: ["skuCode"] },
+        ] })
 }

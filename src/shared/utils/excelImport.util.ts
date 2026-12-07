@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs"
 import { AppError, ExcelImportParseError } from "../errors/AppError"
 import type { ParsedRow } from "./parsedWorkbook"
-import { readXlsxArchive } from "./xlsxArchive.util"
+import { readXlsxArchive, writeStoredZip } from "./xlsxArchive.util"
 import { parseXlsxData } from "./xlsxDataParser.util"
 
 export function validateXlsxBuffer(buffer: unknown): asserts buffer is Buffer {
@@ -97,6 +97,35 @@ export function mapImportHeaders<TField extends string>(
 }
 
 
+const COMMENT_RELATIONSHIP = /<(?:\w+:)?Relationship\b[^>]*\bType="[^"]*\/(?:comments|vmlDrawing)"[^>]*\/>/g
+const LEGACY_DRAWING = /<(?:\w+:)?legacyDrawing\b[^>]*\/>/g
+
+// Same archive without the worksheet relationships to cell comments and their VML drawings.
+// null when there were none to remove (the failure has another cause) or ExcelJS still fails.
+async function loadWithoutCellComments(archive: Map<string, Buffer>): Promise<ExcelJS.Workbook | null> {
+    const repaired = new Map(archive)
+    let changed = false
+    for (const [name, data] of archive) {
+        const isSheetRels = /^xl\/worksheets\/_rels\/[^/]+\.xml\.rels$/.test(name)
+        const isSheet = /^xl\/worksheets\/[^/]+\.xml$/.test(name)
+        if (!isSheetRels && !isSheet) continue
+        const xml = data.toString("utf-8")
+        const cleaned = xml.replace(isSheetRels ? COMMENT_RELATIONSHIP : LEGACY_DRAWING, "")
+        if (cleaned !== xml) {
+            repaired.set(name, Buffer.from(cleaned, "utf-8"))
+            changed = true
+        }
+    }
+    if (!changed) return null
+    const workbook = new ExcelJS.Workbook()
+    try {
+        await workbook.xlsx.load(writeStoredZip(repaired) as unknown as Parameters<typeof workbook.xlsx.load>[0])
+        return workbook.worksheets.length ? workbook : null
+    } catch {
+        return null
+    }
+}
+
 export async function loadWorkbookFromBuffer(buffer: Buffer, options: { requireStyles?: boolean } = {}): Promise<ExcelJS.Workbook> {
     validateXlsxBuffer(buffer)
     let archive: Map<string, Buffer>
@@ -107,6 +136,11 @@ export async function loadWorkbookFromBuffer(buffer: Buffer, options: { requireS
         await workbook.xlsx.load(buffer as unknown as Parameters<typeof workbook.xlsx.load>[0])
         if (!workbook.worksheets.length) throw new Error("XLSX contains no readable worksheets")
     } catch (cause) {
+        // Cell comments saved by tools other than Excel (e.g. xl/comments/comment1.xml with absolute targets)
+        // are valid OOXML, but ExcelJS only finds xl/commentsN.xml and crashes. No importer reads comments:
+        // retry with ExcelJS without them, keeping styles and data intact.
+        const withoutComments = await loadWithoutCellComments(archive)
+        if (withoutComments) return withoutComments
         // Some importers use number formats to distinguish percentages from ordinary numbers.
         // Their inputs must not fall back to the data-only adapter, which discards styles.
         if (options.requireStyles) throw new ExcelImportParseError(cause)

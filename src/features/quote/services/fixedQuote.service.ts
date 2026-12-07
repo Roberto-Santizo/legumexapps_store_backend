@@ -19,7 +19,7 @@ import Mix from "../../juice/models/JuiceMix.model"
 import Raw from "../../juice/models/JuiceRawMaterial.model"
 import { loadJuiceRecipe } from "../../juice/services/juiceRecipe.service"
 import { buildJuiceCostLines } from "../../juice/services/juiceCostLines"
-import { assertFixedPackaging, assertPackagingQuantity, buildIngredientLine, buildUnitMaterialLine, buildIntermediateMaterialLine, buildPalletMaterialLine } from "../../pricing/services/quoteCostLines"
+import { assertFixedPackaging, assertQuoteAmountsFit, assertQuoteUnitsFit, assertPackagingQuantity, buildIngredientLine, buildUnitMaterialLine, buildIntermediateMaterialLine, buildPalletMaterialLine } from "../../pricing/services/quoteCostLines"
 import { resolveMaterialsForQuote } from "../../pricing/services/quoteMaterialSelection"
 import { loadPalletKit, palletKitLines } from "../../palletKit/services/palletKit.service"
 import { quoteDraftService } from "../../quoteDraft/services/quoteDraft.service"
@@ -55,6 +55,7 @@ export async function calculateLinkedJuice(juice: Juice, input: CalculateQuoteIn
     if (!Number.isSafeInteger(variant.boxesPerPallet) || Number(variant.boxesPerPallet) <= 0 || !Number.isSafeInteger(variant.bagsPerBox) || Number(variant.bagsPerBox) <= 0) throw new AppError(422, "errors.pallet_not_configured")
     const totalUnits = input.requestedPallets * Number(variant.boxesPerPallet) * Number(variant.bagsPerBox)
     if (!Number.isSafeInteger(totalUnits) || totalUnits <= 0) throw new AppError(422, "errors.juice_invalid_cost_input")
+    assertQuoteUnitsFit(totalUnits)
     const { recipe, ingredientRows } = await loadJuiceRecipe(juice.id, false, language)
     // The volume engine validates the full recipe and all source amounts. No product math changes.
     buildJuiceCostLines(recipe, { mlPerBottle: ml.toString(), bottlesPerCase: Number(variant.bagsPerBox), casesPerPallet: Number(variant.boxesPerPallet), boxUnitCost: 0, stickerUnitCost: 0, stickerQuantityPerCase: 0, secondStickerUnitCost: 0, secondStickerQuantityPerCase: 0, bottleUnitCost: 0, capUnitCost: 0 }, input.requestedPallets * Number(variant.boxesPerPallet))
@@ -75,6 +76,8 @@ export async function calculateLinkedJuice(juice: Juice, input: CalculateQuoteIn
     const palletMaterials = [...ownPalletMaterials, ...kitLines.map(row => row.line)]
     const rawMaterialCost = sumMoney(rawMaterials.map(row => row.lineTotal)), ingredientCost = sumMoney(ingredients.map(row => row.lineTotal))
     const unitPackagingCost = sumMoney(unitMaterials.map(row => row.lineTotal)), intermediatePackagingCost = sumMoney(intermediateMaterials.map(row => row.lineTotal)), palletMaterialCost = sumMoney(palletMaterials.map(row => row.lineTotal))
+    assertQuoteAmountsFit({ rawMaterialCost, ingredientCost, unitPackagingCost, intermediatePackagingCost, palletMaterialCost,
+        totalCost: sumMoney([rawMaterialCost, ingredientCost, unitPackagingCost, intermediatePackagingCost, palletMaterialCost]) })
     return { productVariantId: variant.id, destinationId: null, productDisplayName: variant.parentProduct.displayName, variantLabel: `${variant.skuCode} · ${variant.sizePresentation.displayLabel}`, requestedPallets: input.requestedPallets, totalUnits, boxesPerPallet: Number(variant.boxesPerPallet), rawMaterialCost, ingredientCost, unitPackagingCost, intermediatePackagingCost, palletMaterialCost, processingCostTotal: 0, percentageCostTotal: 0, transportCost: 0, adjustmentCost: 0, totalCost: sumMoney([rawMaterialCost, ingredientCost, unitPackagingCost, intermediatePackagingCost, palletMaterialCost]), breakdown: {
         production: { productId: variant.productId, skuCode: variant.skuCode, boxesPerPallet: Number(variant.boxesPerPallet), bagsPerBox: Number(variant.bagsPerBox), netWeightGrams: weight.toNumber() },
         rawMaterials, ingredients, unitMaterials, intermediateMaterials, palletMaterials, processingCosts: [], percentageCosts: [], transport: { destinationId: null, displayName: "", baseCost: 0 }, adjustment: null, language,

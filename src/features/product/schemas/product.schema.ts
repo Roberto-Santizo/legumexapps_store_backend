@@ -1,5 +1,7 @@
 import {z} from "zod"
 import { paginationQuerySchema } from "../../../shared/schemas/pagination.schema"
+import { costAmountSchema } from "../../../shared/schemas/decimalInput.schema"
+import { FULFILLMENT_ROUTES } from "../constants/fulfillmentRoute.constant"
 
 
 const imageInputSchema = z.string().nullable().optional()
@@ -15,9 +17,13 @@ export const createProductSchema = z.object({
     clientId: z.number().int().positive(),
     displayName: z.string().trim().min(1).max(120),
     isOrganic: z.boolean().optional(),
-    additionalCostPerUnit: z.number().nonnegative().nullable().optional(),
+    // Ajuste USD por unidad: hasta 12 decimales (lo que guarda la columna); más se rechaza, no se redondea.
+    additionalCostPerUnit: costAmountSchema.nullable().optional(),
     image: imageInputSchema,
     translations: z.object({ en: productTranslationInputSchema.optional() }).optional(),
+    // Recorrido guiado: cómo se obtiene el producto (PCT o desde bodega). Si llega al crear, el producto
+    // nace en borrador hasta completar el recorrido (POST /products/:id/setup/complete).
+    supplyRoute: z.enum(FULFILLMENT_ROUTES).optional(),
 })
 
 

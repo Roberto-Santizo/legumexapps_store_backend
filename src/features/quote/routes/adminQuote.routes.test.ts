@@ -287,3 +287,10 @@ describe("GET fixed quotes date filtering", () => {
         expect(quoteService.listAllQuotes).not.toHaveBeenCalled()
     })
 })
+
+test("staff preview accepts a delivery-term override", async () => {
+    ;(quoteService.calculateQuote as jest.Mock).mockResolvedValue({ totalCost: 1 })
+    const res = await request(app).post("/api/admin/quotes/preview").set("Authorization", `Bearer ${staffToken(["quotes:calculate"])}`).send({ productVariantId: 1, requestedPallets: 1, deliveryTerm: "delivered" })
+    expect(res.status).toBe(200)
+    expect(quoteService.calculateQuote).toHaveBeenLastCalledWith(expect.objectContaining({ deliveryTerm: "delivered" }), expect.anything())
+})

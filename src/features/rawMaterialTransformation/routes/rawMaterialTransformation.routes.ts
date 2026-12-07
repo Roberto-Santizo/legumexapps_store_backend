@@ -15,11 +15,10 @@ const rawMaterialTransformationRouter = Router()
 rawMaterialTransformationRouter.use(authenticate)
 
 rawMaterialTransformationRouter.get("/", authorize("rawMaterialTransformations:view"), validate(rawMaterialTransformationQuerySchema, "query"), controller.index)
-// Antes de "/:id" para que "sources" no se interprete como id.
-rawMaterialTransformationRouter.get("/sources", authorize("rawMaterialTransformations:view"), controller.sources)
 // Solo calcula (nunca escribe); se permite a quien puede ver el módulo.
 rawMaterialTransformationRouter.post("/preview", authorize("rawMaterialTransformations:view"), validate(previewRawMaterialTransformationSchema), controller.preview)
 rawMaterialTransformationRouter.get("/:id", authorize("rawMaterialTransformations:view"), validate(rawMaterialTransformationIdParamSchema, "params"), controller.show)
+rawMaterialTransformationRouter.get("/:id/revisions", authorize("rawMaterialTransformations:view"), validate(rawMaterialTransformationIdParamSchema, "params"), controller.revisions)
 rawMaterialTransformationRouter.post("/", authorize("rawMaterialTransformations:create"), validate(saveRawMaterialTransformationSchema), controller.store)
 rawMaterialTransformationRouter.put(
     "/:id",

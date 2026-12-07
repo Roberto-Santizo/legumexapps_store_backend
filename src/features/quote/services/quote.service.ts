@@ -2,7 +2,7 @@ import { isPalletKitType } from "../../packaging/constants/packagingMaterialType
 import { packagingNames, packagingName } from "../../../shared/utils/packagingName.util"
 import { businessDayRangeFilter } from "../../../shared/utils/businessTime.util"
 import type { AdminQuoteListQuery } from "../schemas/adminQuoteList.schema"
-import { Op } from "sequelize"
+import { Op, Transaction as SequelizeTransaction } from "sequelize"
 import type { Transaction } from "sequelize"
 import ProductVariant from "../../product/models/ProductVariant.model"
 import Product from "../../product/models/Product.model"
@@ -45,16 +45,20 @@ import {
     MIX_PERCENTAGE_TOLERANCE,
     RawMaterialLine,
     assembleQuoteTotals,
+    assertQuoteUnitsFit,
     buildAdjustmentLine,
     buildIngredientLine,
     buildIntermediateMaterialLine,
     buildPalletMaterialLine,
     buildPercentageRawMaterialLine,
     buildPerWeightProcessingCostLines,
+    buildPerPalletCostLines,
     buildTransportLine,
     buildUnitMaterialLine
 } from "../../pricing/services/quoteCostLines"
 import { GroupedMaterialRow, bucketMaterialsByGroup, resolveMaterialsForQuote } from "../../pricing/services/quoteMaterialSelection"
+import { buildFulfillmentCost } from "../../pricing/services/fulfillmentCost"
+import { assertVariantQuotable } from "../../productSetup/services/productSetup.service"
 
 // La matemática por línea (materia prima, ingredientes, empaque por nivel, costos adicionales,
 // transporte, ajuste y el total) vive en quoteCostLines.ts, y la resolución de grupos de opciones en
@@ -115,8 +119,9 @@ function buildFixedPercentageRawMaterials(
     return rawMaterials
 }
 
-async function loadQuoteVariant(productVariantId: number): Promise<{ variant: ProductVariant; bagsPerPallet: number }> {
+async function loadQuoteVariant(productVariantId: number, transaction?: Transaction): Promise<{ variant: ProductVariant; bagsPerPallet: number }> {
     const variant = await ProductVariant.findOne({
+        transaction,
         where: { id: productVariantId, isActive: true },
         include: [
             {
@@ -203,9 +208,9 @@ async function loadQuoteVariant(productVariantId: number): Promise<{ variant: Pr
     return { variant, bagsPerPallet }
 }
 
-async function resolveQuoteDestination(destinationId: number | undefined): Promise<Destination | null> {
+async function resolveQuoteDestination(destinationId: number | undefined, transaction?: Transaction): Promise<Destination | null> {
     const destination = destinationId
-        ? await Destination.findOne({ where: { id: destinationId, isActive: true } })
+        ? await Destination.findOne({ where: { id: destinationId, isActive: true }, transaction })
         : null
     if (destinationId && !destination) throw new NotFoundError("Destination", destinationId)
     return destination
@@ -268,12 +273,21 @@ function buildVariantLabel(variant: ProductVariant, language: ContentLanguage): 
     return [sizePart, boxesPerPalletLabel].join(" · ")
 }
 
+// Todo el cálculo lee UNA foto consistente de la base (REPEATABLE READ, como productos nuevos): si alguien
+// cambia la tasa o un costo mientras se calcula, la cotización usa por completo la versión anterior o la nueva,
+// nunca una mezcla (auditoría 2026-11-30: CF/CV a 7.8 y CD a 9 en la misma cotización).
 async function calculateQuote(input: CalculateQuoteInput, language: ContentLanguage = DEFAULT_CONTENT_LANGUAGE): Promise<QuoteCalculation> {
-    const { variant, bagsPerPallet } = await loadQuoteVariant(input.productVariantId)
-    const destination = await resolveQuoteDestination(input.destinationId)
+    return Quote.sequelize!.transaction({ isolationLevel: SequelizeTransaction.ISOLATION_LEVELS.REPEATABLE_READ },
+        transaction => calculateQuoteInSnapshot(input, language, transaction))
+}
+
+async function calculateQuoteInSnapshot(input: CalculateQuoteInput, language: ContentLanguage, transaction: Transaction): Promise<QuoteCalculation> {
+    const { variant, bagsPerPallet } = await loadQuoteVariant(input.productVariantId, transaction)
+    const destination = await resolveQuoteDestination(input.destinationId, transaction)
 
     const requestedPallets = input.requestedPallets
     const totalUnits = requestedPallets * bagsPerPallet
+    assertQuoteUnitsFit(totalUnits)
 
     const rawMaterials = buildRawMaterialLines(variant, totalUnits, language)
     const rawMaterialCost = sumMoney(rawMaterials.map(line => line.lineTotal))
@@ -314,8 +328,17 @@ async function calculateQuote(input: CalculateQuoteInput, language: ContentLangu
     )
     const intermediatePackagingCost = sumMoney(intermediateMaterials.map(line => line.lineTotal))
 
-    const processingCosts = await buildPerWeightProcessingCostLines(variantNetWeightGrams(variant), totalUnits, language)
-    const processingCostTotal = sumMoney(processingCosts.map(line => line.lineTotal))
+    const processingCosts = await buildPerWeightProcessingCostLines(variantNetWeightGrams(variant), totalUnits, language, transaction)
+    // PCT / desde bodega (siempre la del SKU): el reempaque es un costo de fabricación por libra y suma a processingCostTotal.
+    const { fulfillment, repacking, repackingCost } = await buildFulfillmentCost({
+        skuDefault: variant.defaultFulfillmentRoute ?? "direct",
+        hasImportedRawMaterial: (variant.parentProduct?.productRawMaterials ?? []).some(row => row.usedRawMaterial?.origin === "imported"),
+        presentationId: variant.presentationId, netWeightGrams: variantNetWeightGrams(variant), totalUnits, transaction,
+    })
+    const processingCostTotal = sumMoney([...processingCosts.map(line => line.lineTotal), repackingCost])
+    const deliveryTerm = input.deliveryTerm ?? variant.defaultDeliveryTerm ?? "exw"
+    const palletCosts = await buildPerPalletCostLines(requestedPallets, deliveryTerm, language, transaction)
+    const palletCostTotal = sumMoney(palletCosts.map(line => line.lineTotal))
 
     const resolvedPalletMaterials = resolveMaterialsForQuote(variant.palletMaterials ?? [], input.selectedPalletMaterialIds, "pallet")
     for (const row of resolvedPalletMaterials) {
@@ -335,7 +358,7 @@ async function calculateQuote(input: CalculateQuoteInput, language: ContentLangu
     )
     // SKUs that use the pallet kit add tarima, esquineros and stretch per pallet from it; the others keep their own.
     if (!variant.usesPalletKit && input.palletKitSelections?.length) throw new AppError(422, "errors.pallet_kit_selection")
-    const kitLines = variant.usesPalletKit ? palletKitLines(await loadPalletKit(undefined, variant.parentProduct.clientId), input.palletKitSelections, requestedPallets, language) : []
+    const kitLines = variant.usesPalletKit ? palletKitLines(await loadPalletKit(transaction, variant.parentProduct.clientId), input.palletKitSelections, requestedPallets, language) : []
     const palletMaterials = [...ownPalletMaterials, ...kitLines.map(row => row.line)]
     const palletMaterialCost = sumMoney(palletMaterials.map(line => line.lineTotal))
 
@@ -351,11 +374,13 @@ async function calculateQuote(input: CalculateQuoteInput, language: ContentLangu
             unitPackagingCost,
             intermediatePackagingCost,
             processingCostTotal,
+            palletCostTotal,
             palletMaterialCost,
             transportCost,
             adjustmentCost
         },
-        language
+        language,
+        transaction
     )
 
     const variantLabel = buildVariantLabel(variant, language)
@@ -373,6 +398,7 @@ async function calculateQuote(input: CalculateQuoteInput, language: ContentLangu
         unitPackagingCost,
         intermediatePackagingCost,
         processingCostTotal,
+        palletCostTotal,
         palletMaterialCost,
         percentageCostTotal,
         transportCost,
@@ -385,6 +411,10 @@ async function calculateQuote(input: CalculateQuoteInput, language: ContentLangu
             unitMaterials,
             intermediateMaterials,
             processingCosts,
+            palletCosts,
+            deliveryTerm,
+            fulfillment,
+            repacking,
             palletMaterials,
             percentageCosts,
             transport,
@@ -434,6 +464,7 @@ function buildMaterialOptionGroups<T extends GroupedMaterialRow & { packagingId:
 }
 
 interface QuotableVariant {
+    defaultDeliveryTerm?: "exw" | "delivered"
     id: number
     boxesPerPallet: number
     bagsPerBox: number
@@ -480,7 +511,8 @@ interface QuotableProduct {
 async function listQuotableProducts(language: ContentLanguage = DEFAULT_CONTENT_LANGUAGE, clientIds?: readonly number[]): Promise<QuotableProduct[]> {
     if (clientIds && !clientIds.length) return []
     const products = await Product.findAll({
-        where: { isActive: true, ...(clientIds ? { clientId: { [Op.in]: clientIds } } : {}) },
+        // Los borradores del recorrido guiado no se cotizan (setupStatus null = producto anterior, se cotiza).
+        where: { isActive: true, [Op.or]: [{ setupStatus: null }, { setupStatus: "complete" }], ...(clientIds ? { clientId: { [Op.in]: clientIds } } : {}) },
         include: [
             {
                 model: ProductVariant,
@@ -573,6 +605,7 @@ async function listQuotableProducts(language: ContentLanguage = DEFAULT_CONTENT_
             })),
             variants: (plain.productVariants ?? []).map((variant: ProductVariant) => ({
                 id: variant.id,
+                defaultDeliveryTerm: variant.defaultDeliveryTerm ?? "exw",
                 boxesPerPallet: variant.boxesPerPallet as number,
                 bagsPerBox: variant.bagsPerBox as number,
                 presentationLabel: variant.sizePresentation?.displayLabel ?? null,
@@ -615,6 +648,7 @@ async function listRepresentativeDestinations() {
 // como convertido (best-effort: si eso falla, la cotización ya quedó guardada y se devuelve igual).
 async function saveQuote(salespersonId: number, input: SalespersonQuoteInput, language: ContentLanguage = DEFAULT_CONTENT_LANGUAGE): Promise<QuoteCalculation & { id: number; createdAt: Date }> {
     const { draftKey, order, ...calculationInput } = input
+    await assertVariantQuotable(calculationInput.productVariantId)
     const calculation = await calculateQuote(calculationInput, language)
     if (order) calculation.breakdown.order = order
 
@@ -639,6 +673,7 @@ async function saveQuote(salespersonId: number, input: SalespersonQuoteInput, la
 // `order` ya viene resuelto por el servidor (resolveAdminQuoteOrder). Sin borradores (quoteDraft/).
 async function saveAdminQuote(createdByUserId: number, input: AdminQuoteInput, language: ContentLanguage = DEFAULT_CONTENT_LANGUAGE): Promise<QuoteCalculation & { id: number; createdAt: Date }> {
     const { order, ...calculationInput } = input
+    await assertVariantQuotable(calculationInput.productVariantId)
     const calculation = await calculateQuote(calculationInput, language)
     calculation.breakdown.order = order
 
@@ -673,6 +708,7 @@ function insertQuote(author: QuoteAuthor, calculation: QuoteCalculation, transac
         unitPackagingCost: calculation.unitPackagingCost,
         intermediatePackagingCost: calculation.intermediatePackagingCost,
         processingCostTotal: calculation.processingCostTotal,
+        palletCostTotal: calculation.palletCostTotal ?? null,
         palletMaterialCost: calculation.palletMaterialCost,
         percentageCostTotal: calculation.percentageCostTotal,
         transportCost: calculation.transportCost,

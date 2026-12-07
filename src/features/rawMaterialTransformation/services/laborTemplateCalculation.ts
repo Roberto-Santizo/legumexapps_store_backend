@@ -1,12 +1,12 @@
 import Decimal from "decimal.js"
-import { laborCalculationSchema } from "../schemas/laborTemplate.schema"
+import { laborCalculationInputSchema } from "../schemas/laborTemplate.schema"
 import type { LaborCalculationInput } from "../schemas/laborTemplate.schema"
 
-export const LABOR_FORMULA_VERSION = 1
+const LABOR_FORMULA_VERSION = 1
 const stored = (value: Decimal) => value.toDecimalPlaces(12, Decimal.ROUND_HALF_UP).toNumber()
 
 export function calculateLaborTemplate(input: LaborCalculationInput, calendarYear: number | null = null) {
-    const data = laborCalculationSchema.parse(input)
+    const data = laborCalculationInputSchema.parse(input)
     let salary = new Decimal(0)
     let benefits = new Decimal(0)
     let bonus = new Decimal(0)

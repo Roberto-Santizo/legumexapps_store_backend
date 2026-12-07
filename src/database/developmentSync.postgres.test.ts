@@ -10,14 +10,17 @@ const suite = ownedPostgresEnabled() ? describe : describe.skip
 
 suite("development startup initial data on owned PostgreSQL",()=>{
     let owner:any,db:Sequelize
+    const newDatabase=async(prefix:string)=>{
+        const url=new URL(process.env.TEST_APP_DATABASE_URL!)
+        const name=`${prefix}_${randomUUID().replace(/-/g,'')}`
+        await owner.query(`CREATE DATABASE "${name}" OWNER "${url.username}"`)
+        url.pathname=`/${name}`
+        return new Sequelize(url.href,{dialect:'postgres',logging:false,models:databaseModels,dialectOptions:{ssl:false}})
+    }
     beforeAll(async()=>{
         owner=new Client({connectionString:process.env.TEST_DATABASE_URL,ssl:false})
         await owner.connect();await verifyOwnedPostgres(owner)
-        const url=new URL(process.env.TEST_APP_DATABASE_URL!)
-        const name=`dev_seed_${randomUUID().replace(/-/g,'')}`
-        await owner.query(`CREATE DATABASE "${name}" OWNER "${url.username}"`)
-        url.pathname=`/${name}`
-        db=new Sequelize(url.href,{dialect:'postgres',logging:false,models:databaseModels,dialectOptions:{ssl:false}})
+        db=await newDatabase('dev_seed')
     })
     afterAll(async()=>{await db?.close();await owner?.end()})
     const rows=async(sql:string)=>(await db.query(sql))[0] as any[]
@@ -46,9 +49,9 @@ suite("development startup initial data on owned PostgreSQL",()=>{
             await runSeeders(db)
             expect(await uniqueConstraints()).toEqual(initialUniqueConstraints)
             expect(await rows('SELECT * FROM users')).toEqual(before)
-            expect(await rows('SELECT count(*)::int AS n FROM permissions')).toEqual([{n:87}])
+            expect(await rows('SELECT count(*)::int AS n FROM permissions')).toEqual([{n:91}])
             expect(await rows('SELECT count(*)::int AS n FROM units')).toEqual([{n:10}])
-            expect(await rows('SELECT count(*)::int AS n FROM role_permissions')).toEqual([{n:87}])
+            expect(await rows('SELECT count(*)::int AS n FROM role_permissions')).toEqual([{n:91}])
             expect(await rows('SELECT count(*)::int AS n FROM permissions WHERE NOT "isActive"')).toEqual([{n:1}])
             expect(await rows('SELECT count(*)::int AS n FROM units WHERE "displayName"=\'Local custom label\'')).toEqual([{n:1}])
             expect(await triggers()).toEqual([{n:schemaTriggers.length}])
@@ -68,5 +71,34 @@ suite("development startup initial data on owned PostgreSQL",()=>{
             if(previousUser===undefined)delete process.env.BOOTSTRAP_ADMIN_USERNAME;else process.env.BOOTSTRAP_ADMIN_USERNAME=previousUser
             if(previousPassword===undefined)delete process.env.BOOTSTRAP_ADMIN_PASSWORD;else process.env.BOOTSTRAP_ADMIN_PASSWORD=previousPassword
         }
+    },60000)
+
+    // Base existente anterior a la distribución por pallet: npm run dev debe ponerla al día sin migraciones.
+    // Antes fallaba con 55P04: el ENUM se ampliaba y la CHECK nueva lo usaba en la misma transacción.
+    test("an existing database gains new ENUM values and replaces changed CHECKs on development sync",async()=>{
+        const legacy=await newDatabase('dev_legacy')
+        const q=async(sql:string)=>(await legacy.query(sql))[0] as any[]
+        try {
+            await legacy.query(`CREATE TYPE public."enum_processingCosts_calculationType" AS ENUM ('per_weight','percentage')`)
+            await synchronizeDevelopment(legacy,'development')
+            expect(await q(`SELECT enum_range(NULL::public."enum_processingCosts_calculationType")::text AS labels`))
+                .toEqual([{labels:'{per_weight,percentage,per_pallet}'}])
+
+            // CHECK con la definición anterior (GTQ solo por peso): el sync de desarrollo la reemplaza.
+            await legacy.query(`ALTER TABLE public."processingCosts" DROP CONSTRAINT "processingCosts_currency_check"`)
+            await legacy.query(`ALTER TABLE public."processingCosts" ADD CONSTRAINT "processingCosts_currency_check" CHECK ((currency='USD' AND "valueGtq" IS NULL)
+                OR (currency='GTQ' AND "calculationType"='per_weight' AND "valueGtq" IS NOT NULL AND "valueGtq">=0 AND value=round("valueGtq",4)))`)
+            await synchronizeDevelopment(legacy,'development')
+            const [check]=await q(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname='processingCosts_currency_check'`)
+            expect(check.def).toContain('per_pallet')
+            expect(await q(`SELECT count(*)::int AS n FROM pg_constraint WHERE conname LIKE 'processingCosts_perPallet%'`)).toEqual([{n:2}])
+
+            await legacy.query(`INSERT INTO public."processingCosts" ("displayName",value,"valueGtq",currency,"calculationType","costType","isActive","createdAt","updatedAt")
+                VALUES ('Flete por pallet',3008.1355,3008.1355,'GTQ','per_pallet','distribution',true,now(),now())`)
+            expect(await q(`SELECT "calculationType","valueGtq"=3008.1355 AS stored FROM public."processingCosts"`)).toEqual([{calculationType:'per_pallet',stored:true}])
+            // Repetir sin cambios no altera nada.
+            await synchronizeDevelopment(legacy,'development')
+            expect(await q(`SELECT count(*)::int AS n FROM public."processingCosts"`)).toEqual([{n:1}])
+        } finally { await legacy.close() }
     },60000)
 })

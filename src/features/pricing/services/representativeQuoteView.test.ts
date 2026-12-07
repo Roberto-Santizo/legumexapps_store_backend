@@ -68,3 +68,13 @@ describe("representativeQuoteView", () => {
         expect(view).not.toHaveProperty("createdAt")
     })
 })
+
+test("sales commission codes, types and amounts remain private to staff", () => {
+    const input = structuredClone(calculation)
+    input.breakdown.processingCosts = [{ processingCostId: 77, displayName: "Comisión Vendedor", code: "CV-002", costType: "sales", currency: "GTQ", valueGtq: 0.18521076, gtqPerUsd: 7.8, value: 0.02374497, totalWeightPounds: 200, lineTotal: 4.749 }]
+    input.breakdown.percentageCosts = [{ processingCostId: 78, displayName: "Private percent", code: "PRIVATE", costType: "sales", value: 2, baseAmount: 188, lineTotal: 3.76 }]
+    const serialized = JSON.stringify(representativeQuoteView(input))
+    expect(serialized).not.toMatch(/CV-002|sales|Comisión Vendedor|costType|costItem|processingCost|percentageCost|0\.18521076|PRIVATE/)
+    expect(amountKeys(JSON.parse(serialized))).toEqual([])
+    expect(input.breakdown.processingCosts[0].code).toBe("CV-002")
+})

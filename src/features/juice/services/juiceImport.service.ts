@@ -1,4 +1,5 @@
 import type { ParsedWorksheet, ParsedWorkbook } from "../../../shared/utils/parsedWorkbook"
+import { parseExactNumber } from "../../../shared/utils/exactNumber.util"
 import ExcelJS from "exceljs"
 import { UniqueConstraintError } from "sequelize"
 import { z } from "zod"
@@ -27,7 +28,7 @@ type Formula = { column: number; ref: Ref; clientId: number; liquids: { ref: Ref
 type Physical = { row: number; ref: Ref; input: Omit<PresentationInput, "juiceId"> }
 const codeKey = (value: string) => value.trim().toLowerCase()
 const text = (value: unknown) => value === null || value === undefined ? "" : String(value).trim()
-const numeric = (value: unknown) => value === null || value === undefined || text(value) === "" ? undefined : Number(value)
+const numeric = (value: unknown) => value === null || value === undefined || text(value) === "" ? undefined : parseExactNumber(value)
 
 function sheet(workbook: ParsedWorkbook, name: string): ParsedWorksheet {
     const matches = workbook.worksheets.filter(row => normalizeImportText(row.name) === normalizeImportText(name))

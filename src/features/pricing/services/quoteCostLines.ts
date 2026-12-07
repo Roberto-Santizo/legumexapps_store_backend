@@ -1,5 +1,6 @@
 import { packagingNames } from "../../../shared/utils/packagingName.util"
 import Decimal from "decimal.js"
+import type { DeliveryTerm } from "../../product/constants/deliveryTerm.constant"
 import type { Transaction } from "sequelize"
 import RawMaterial from "../../rawMaterial/models/RawMaterial.model"
 import Ingredient from "../../ingredient/models/Ingredient.model"
@@ -8,6 +9,7 @@ import Packaging from "../../packaging/models/Packaging.model"
 import Destination from "../../destination/models/Destination.model"
 import ProcessingCost from "../../processingCost/models/ProcessingCost.model"
 import ProcessingCostTranslation from "../../processingCost/models/ProcessingCostTranslation.model"
+import TransformationExchangeRate from "../../rawMaterialTransformation/models/TransformationExchangeRate.model"
 import { getUnitCatalogEntry } from "../../unit/constants/unitCatalog"
 import { AppError } from "../../../shared/errors/AppError"
 import { ContentLanguage, pickTranslatedName } from "../../../shared/utils/translation.util"
@@ -88,15 +90,38 @@ export interface IntermediateMaterialLine {
     lineTotal: number
 }
 
-export interface ProcessingCostLine {
+interface ProcessingCostClassification {
+    code?: string | null
+    costType?: "manufacturing" | "distribution" | "sales" | "other" | null
+}
+
+export interface ProcessingCostLine extends ProcessingCostClassification {
     processingCostId: number
     displayName: string
+    // USD por libra aplicado (en GTQ: valor en quetzales ÷ tasa).
     value: number
     totalWeightPounds: number
     lineTotal: number
+    // Solo en costos capturados en quetzales: valor original y tasa usada, para auditar la conversión.
+    currency?: "GTQ"
+    valueGtq?: number
+    gtqPerUsd?: number
+    rateDate?: string
 }
 
-export interface PercentageCostLine {
+export interface PerPalletCostLine extends ProcessingCostClassification {
+    processingCostId: number
+    displayName: string
+    currency: "USD" | "GTQ"
+    valueGtq?: number
+    gtqPerUsd?: number
+    rateDate?: string
+    value: number
+    pallets: number
+    lineTotal: number
+}
+
+export interface PercentageCostLine extends ProcessingCostClassification {
     processingCostId: number
     displayName: string
     value: number
@@ -446,16 +471,60 @@ export async function buildPerWeightProcessingCostLines(
     const totalWeightGrams = toDecimal(netWeightGrams).times(totalUnits)
     const totalWeightPounds = totalWeightGrams.dividedBy(GRAMS_PER_POUND)
 
+    // Costos en quetzales (hoja técnica CF-001/002/003): se convierten con la tasa compartida GTQ por USD,
+    // la misma que usan plantillas y energía. Sin tasa configurada no se cotiza con un valor inventado.
+    const needsRate = perWeightProcessingCosts.some(processingCost => processingCost.currency === "GTQ")
+    const rate = needsRate ? await TransformationExchangeRate.findByPk(1, { transaction }) : null
+    if (needsRate && !rate) throw new AppError(422, "errors.processing_cost_rate_required")
+
     return perWeightProcessingCosts.map(processingCost => {
-        const value = toDecimal(processingCost.value)
-        const lineTotal = roundMoney(value.times(totalWeightPounds))
-        return {
+        const base = {
             processingCostId: processingCost.id,
+            code: processingCost.code,
+            costType: processingCost.costType,
             displayName: pickTranslatedName(processingCost.displayName, processingCost.translations, language),
-            value: value.toNumber(),
             totalWeightPounds: totalWeightPounds.toDecimalPlaces(6).toNumber(),
-            lineTotal
         }
+        if (processingCost.currency === "GTQ" && rate) {
+            const valueGtq = toDecimal(processingCost.valueGtq ?? 0)
+            const gtqPerUsd = toDecimal(rate.gtqPerUsd)
+            const lineTotal = roundMoney(valueGtq.times(totalWeightPounds).dividedBy(gtqPerUsd))
+            return {
+                ...base,
+                value: valueGtq.dividedBy(gtqPerUsd).toDecimalPlaces(8).toNumber(),
+                lineTotal,
+                currency: "GTQ" as const,
+                valueGtq: valueGtq.toNumber(),
+                gtqPerUsd: gtqPerUsd.toNumber(),
+                rateDate: rate.rateDate,
+            }
+        }
+        const value = toDecimal(processingCost.value)
+        return { ...base, value: value.toNumber(), lineTotal: roundMoney(value.times(totalWeightPounds)) }
+    })
+}
+
+export async function buildPerPalletCostLines(requestedPallets: number, deliveryTerm: DeliveryTerm, language: ContentLanguage, transaction?: Transaction): Promise<PerPalletCostLine[]> {
+    if (deliveryTerm === "exw") return []
+    const costs = (await ProcessingCost.findAll({
+        where: { isActive: true, calculationType: "per_pallet" },
+        include: [{ model: ProcessingCostTranslation, as: "translations" }], transaction,
+    })).filter(cost => cost.calculationType === "per_pallet")
+    const needsRate = costs.some(cost => cost.currency === "GTQ")
+    const rate = needsRate ? await TransformationExchangeRate.findByPk(1, { transaction }) : null
+    if (needsRate && !rate) throw new AppError(422, "errors.processing_cost_rate_required")
+    return costs.map(cost => {
+        const base = { processingCostId: cost.id, code: cost.code, costType: cost.costType,
+            displayName: pickTranslatedName(cost.displayName, cost.translations, language), pallets: requestedPallets }
+        if (cost.currency === "GTQ" && rate) {
+            const valueGtq = toDecimal(cost.valueGtq)
+            const gtqPerUsd = toDecimal(rate.gtqPerUsd)
+            return { ...base, currency: "GTQ" as const, valueGtq: valueGtq.toNumber(), gtqPerUsd: gtqPerUsd.toNumber(), rateDate: rate.rateDate,
+                value: valueGtq.dividedBy(gtqPerUsd).toDecimalPlaces(8).toNumber(),
+                lineTotal: roundMoney(valueGtq.times(requestedPallets).dividedBy(gtqPerUsd)) }
+        }
+        const value = toDecimal(cost.value)
+        return { ...base, currency: "USD" as const, value: value.toDecimalPlaces(8).toNumber(), lineTotal: roundMoney(value.times(requestedPallets)) }
     })
 }
 
@@ -472,6 +541,8 @@ async function buildPercentageCostLines(percentageBase: number, language: Conten
         const lineTotal = roundMoney(percentageBaseDecimal.times(value).dividedBy(100))
         return {
             processingCostId: processingCost.id,
+            code: processingCost.code,
+            costType: processingCost.costType,
             displayName: pickTranslatedName(processingCost.displayName, processingCost.translations, language),
             value: value.toNumber(),
             baseAmount: percentageBase,
@@ -503,6 +574,7 @@ export function buildAdjustmentLine(
 }
 
 export interface QuoteCostSubtotals {
+    palletCostTotal?: number
     rawMaterialCost: number
     ingredientCost: number
     unitPackagingCost: number
@@ -513,9 +585,28 @@ export interface QuoteCostSubtotals {
     adjustmentCost: number
 }
 
+// Los montos de Quote / CustomQuote / QuoteDraft son DECIMAL(12,4). Una cotización cuyo importe no cabe se
+// rechaza ANTES de mostrarse como válida (antes la vista previa la ofrecía y el guardado fallaba).
+export const MAX_QUOTE_AMOUNT = 99_999_999.9999
+
+// Quote / CustomQuote.totalUnits es INTEGER: pallets × cajas × unidades debe caber antes de ofrecer la cotización.
+export const MAX_QUOTE_UNITS = 2_147_483_647
+
+export function assertQuoteUnitsFit(totalUnits: number): void {
+    if (!Number.isSafeInteger(totalUnits) || totalUnits > MAX_QUOTE_UNITS) {
+        throw new AppError(422, "errors.quote_units_too_large", { max: "2,147,483,647" })
+    }
+}
+
+export function assertQuoteAmountsFit(amounts: Record<string, number | null | undefined>): void {
+    if (Object.values(amounts).some(amount => amount != null && Math.abs(amount) > MAX_QUOTE_AMOUNT)) {
+        throw new AppError(422, "errors.quote_amount_too_large", { max: "99,999,999.9999" })
+    }
+}
+
 // El ÚNICO lugar que define la base de los "Costos adicionales" percentage y el total. La base es
 // materia prima + ingredientes + costos per_weight + empaque unitario/intermedio + paletización;
-// transporte y ajuste manual quedan FUERA de la base pero dentro del total. Varios costos % activos
+// costos por pallet, transporte y ajuste manual quedan FUERA de la base pero dentro del total. Varios costos % activos
 // suman sobre la misma base (no se componen).
 export async function assembleQuoteTotals(
     subtotals: QuoteCostSubtotals,
@@ -541,9 +632,11 @@ export async function assembleQuoteTotals(
         subtotals.processingCostTotal,
         subtotals.palletMaterialCost,
         percentageCostTotal,
+        subtotals.palletCostTotal ?? 0,
         subtotals.transportCost,
         subtotals.adjustmentCost
     ])
+    assertQuoteAmountsFit({ ...subtotals, percentageCostTotal, totalCost })
 
     return { percentageCosts, percentageCostTotal, totalCost }
 }

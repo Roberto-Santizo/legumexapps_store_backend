@@ -18,7 +18,9 @@ async function save(req: Request, res: Response, next: NextFunction): Promise<vo
     try {
         const id = req.params.id ? Number(req.params.id) : undefined
         const result = await service.save(id, req.body, req.user!.id)
-        res.status(id ? 200 : 201).json({ message: req.t("success.labor_template_saved"), data: result })
+        const count = result.recalculatedTransformations.length
+        const message = count ? req.t("success.labor_template_saved_recalculated", { count }) : req.t("success.labor_template_saved")
+        res.status(id ? 200 : 201).json({ message, data: result })
     } catch (error) { next(error) }
 }
 
@@ -28,6 +30,7 @@ async function saveLine(req: Request, res: Response, next: NextFunction): Promis
 }
 
 export const laborTemplateController = {
+    permanentlyDelete,
     index, save, saveLine,
     reference: read(() => service.reference()),
     lines: read(() => service.listLines()),
@@ -35,4 +38,11 @@ export const laborTemplateController = {
     show: read(req => service.get(Number(req.params.id))),
     revisions: read(req => service.revisions(Number(req.params.id))),
     revision: read(req => service.get(Number(req.params.id), Number(req.params.revision))),
+}
+
+async function permanentlyDelete(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+        await service.permanentlyDelete(Number(req.params.id))
+        res.json({ message: req.t("success.permanently_deleted") })
+    } catch (error) { next(error) }
 }

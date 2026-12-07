@@ -8,8 +8,13 @@ jest.mock("../models/ProductVariant.model", () => ({
 }))
 
 jest.mock("../models/ProductVariantPalletMaterial.model", () => ({ __esModule: true, default: { count: jest.fn().mockResolvedValue(0) } }))
+jest.mock("./productFulfillment", () => ({ productHasImportedRawMaterial: jest.fn().mockResolvedValue(false) }))
+// Producto anterior al recorrido guiado por defecto (supplyRoute null): cada SKU conserva su forma de surtido.
+jest.mock("../models/Product.model", () => ({ __esModule: true, default: { findOne: jest.fn().mockResolvedValue(null) } }))
 
 import ProductVariant from "../models/ProductVariant.model"
+import Product from "../models/Product.model"
+import { productHasImportedRawMaterial } from "./productFulfillment"
 import ProductVariantPalletMaterial from "../models/ProductVariantPalletMaterial.model"
 import { productVariantService } from "./productVariant.service"
 
@@ -182,5 +187,57 @@ describe("pallet kit switch on a SKU", () => {
         await productVariantService.updateProductVariant(1, { ...BASE_CREATE_INPUT, usesPalletKit: false })
         expect(ProductVariantPalletMaterial.count).not.toHaveBeenCalledWith(expect.anything())
         expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ usesPalletKit: false }))
+    })
+})
+
+describe("productVariantService forma de surtido (PCT / desde bodega)", () => {
+    const mockHasImported = productHasImportedRawMaterial as unknown as jest.Mock
+
+    beforeEach(() => {
+        mockVariantFindOne.mockReset()
+        mockVariantCreate.mockReset().mockResolvedValue({ id: 10 })
+        mockHasImported.mockReset().mockResolvedValue(false)
+    })
+
+    it("rechaza un SKU PCT (directo) cuando la receta tiene materia prima importada", async () => {
+        stubVariantFindOne({})
+        mockHasImported.mockResolvedValue(true)
+
+        await expect(productVariantService.createProductVariant({ ...BASE_CREATE_INPUT, defaultFulfillmentRoute: "direct" }))
+            .rejects.toMatchObject({ statusCode: 422, message: "errors.fulfillment_direct_with_imported" })
+        expect(mockVariantCreate).not.toHaveBeenCalled()
+    })
+
+    it("acepta 'desde bodega' aunque la receta tenga PCI, sin consultar la receta", async () => {
+        stubVariantFindOne({})
+        mockHasImported.mockResolvedValue(true)
+
+        await productVariantService.createProductVariant({ ...BASE_CREATE_INPUT, defaultFulfillmentRoute: "warehouse" })
+
+        expect(mockHasImported).not.toHaveBeenCalled()
+        expect(mockVariantCreate).toHaveBeenCalledWith(expect.objectContaining({ defaultFulfillmentRoute: "warehouse" }))
+    })
+})
+
+
+describe("recorrido guiado: la forma de surtido sale del producto", () => {
+    const mockProductFindOne = Product.findOne as unknown as jest.Mock
+    afterEach(() => mockProductFindOne.mockReset().mockResolvedValue(null))
+
+    it("un SKU nuevo toma la forma de surtido elegida al inicio, aunque el formulario mande otra", async () => {
+        mockVariantFindOne.mockReset().mockResolvedValue(null)
+        mockVariantCreate.mockReset().mockImplementation(input => Promise.resolve(input))
+        mockProductFindOne.mockResolvedValue({ id: 1, supplyRoute: "warehouse" })
+        await productVariantService.createProductVariant({ ...BASE_CREATE_INPUT, defaultFulfillmentRoute: "direct" } as never)
+        expect(mockVariantCreate).toHaveBeenCalledWith(expect.objectContaining({ defaultFulfillmentRoute: "warehouse" }))
+    })
+
+    it("editar un SKU no puede separarlo de la forma de surtido del producto", async () => {
+        const update = jest.fn().mockImplementation(input => Promise.resolve(input))
+        mockVariantFindOne.mockReset().mockImplementation(({ where }: { where: Record<string, unknown> }) =>
+            Promise.resolve("isActive" in where ? { id: 9, productId: 1, presentationId: 3, defaultFulfillmentRoute: "direct", usesPalletKit: true, update } : null))
+        mockProductFindOne.mockResolvedValue({ id: 1, supplyRoute: "direct" })
+        await productVariantService.updateProductVariant(9, { ...BASE_CREATE_INPUT, defaultFulfillmentRoute: "warehouse" } as never)
+        expect(update).toHaveBeenCalledWith(expect.objectContaining({ defaultFulfillmentRoute: "direct" }))
     })
 })

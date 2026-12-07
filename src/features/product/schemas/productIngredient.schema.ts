@@ -1,3 +1,4 @@
+import { fitsScale } from "../../../shared/schemas/decimalInput.schema"
 import z from "zod"
 
 // Ingrediente agregado a un producto (sal, azúcar...) -- gramos medidos sobre una presentación de
@@ -7,8 +8,8 @@ import z from "zod"
 const productIngredientShape = {
     productId: z.number().int().positive(),
     ingredientId: z.number().int().positive(),
-    grams: z.number().positive().max(9999999.999).multipleOf(0.001),
-    referenceNetWeightGrams: z.number().positive().max(99999999.99).multipleOf(0.01),
+    grams: z.number().positive().max(9999999.999).multipleOf(0.001).refine(value => fitsScale(value, 3), { message: "errors.decimal_too_many_digits" }),
+    referenceNetWeightGrams: z.number().positive().max(99999999.99).multipleOf(0.01).refine(value => fitsScale(value, 2), { message: "errors.decimal_too_many_digits" }),
     displayOrder: z.number().int().optional(),
 }
 

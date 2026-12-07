@@ -1,7 +1,7 @@
 import type { Sequelize } from "sequelize-typescript";
 import { literal, QueryTypes, type Transaction } from "sequelize";
 import { schemaChecks, schemaFunctions, schemaTriggers } from "./schemaExtras";
-import { assertSchemaReady, assertPostgresCapabilities, assertNoUnexpectedBehavior } from "./schemaReadiness";
+import { assertSchemaReady, assertPostgresCapabilities, assertNoUnexpectedBehavior, checkDefinitionMatches } from "./schemaReadiness";
 
 class NonEmptyDatabaseError extends Error {
     constructor(readonly objects: { type: string; schema: string | null; name: string | null }[]) {
@@ -33,13 +33,21 @@ export async function createDatabaseSchema(db: Sequelize, transaction: Transacti
     await assertSchemaReady(inspector, db);
 }
 
-/** Reinstall current complements after development alter; never drops tables or types. */
+/** Reinstall current complements after development alter; never drops tables or types. A CHECK whose definition
+ *  changed in the code is replaced; if existing rows break it, the caller's transaction rolls everything back. */
 export async function installPostgresComplements(db: Sequelize, transaction: Transaction): Promise<void> {
     const qi = db.getQueryInterface();
-    const constraints = await db.query("SELECT conname FROM pg_constraint WHERE connamespace='public'::regnamespace", {type:QueryTypes.SELECT,transaction}) as {conname:string}[];
-    for (const check of schemaChecks)
-        if (!constraints.some(row=>row.conname===check.name))
+    const constraints = await db.query(`SELECT c.relname AS table_name,con.conname,con.contype,pg_get_constraintdef(con.oid) AS definition
+        FROM pg_constraint con LEFT JOIN pg_class c ON c.oid=con.conrelid WHERE con.connamespace='public'::regnamespace`, {type:QueryTypes.SELECT,transaction}) as {table_name:string|null;conname:string;contype:string;definition:string}[];
+    for (const check of schemaChecks) {
+        const current = constraints.find(row=>row.conname===check.name);
+        if (current) {
+            // Otro objeto con ese nombre lo rechaza assertSchemaReady; aquí solo se reemplaza la CHECK propia que cambió.
+            if (current.contype!=='c' || current.table_name!==check.table || checkDefinitionMatches(check, current.definition)) continue;
+            await db.query(`ALTER TABLE public."${check.table}" DROP CONSTRAINT "${check.name}"`, { transaction });
+        }
         await qi.addConstraint(check.table, { fields: [], type: "check", name: check.name, where: literal(check.expression), transaction });
+    }
     for (const fn of schemaFunctions)
         await db.query(`CREATE OR REPLACE FUNCTION public.${fn.name}() RETURNS trigger LANGUAGE plpgsql AS $$${fn.body}$$;`, { transaction });
     for (const trigger of schemaTriggers) {

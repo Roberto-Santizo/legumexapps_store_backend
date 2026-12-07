@@ -17,6 +17,6 @@ export const COST_BASES_REQUIRING_POUNDS: readonly TransformationCostBasis[] = [
 export const MAX_TRANSFORMATION_COST_LINES = 100
 
 // Precisión con la que se guardan los importes de la transformación (columnas DECIMAL(24,12)).
-// El catálogo de materias primas guarda costPerUnit con su escala propia (DECIMAL(10,4)) mediante
-// roundMoney; el valor completo queda en la transformación.
+// El catálogo de materias primas guarda costPerUnit con la misma escala (DECIMAL(24,12), 2026-11-30):
+// antes se redondeaba a 4 decimales y un costo pequeño perdía precisión.
 export const TRANSFORMATION_STORAGE_DECIMALS = 12

@@ -6,23 +6,25 @@ import { unitService } from "../../unit/services/unit.service"
 import UnprocessedRawMaterial from "../models/UnprocessedRawMaterial.model"
 import RawMaterialTransformation from "../models/RawMaterialTransformation.model"
 import RawMaterialTransformationCost from "../models/RawMaterialTransformationCost.model"
+import RawMaterialTransformationRevision from "../models/RawMaterialTransformationRevision.model"
+import User from "../../accessControl/user/models/User.model"
 import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { generateUniqueSlug } from "../../../shared/utils/slug.util"
+import { keepStoredWhenUnchanged } from "../../../shared/utils/exactNumber.util"
 import { toDecimal } from "../../../shared/utils/money.util"
 import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
-import { TRANSFORMATION_COST_CATEGORIES } from "../constants/rawMaterialTransformation.constant"
+import Decimal from "decimal.js"
+import { TRANSFORMATION_COST_CATEGORIES, TRANSFORMATION_STORAGE_DECIMALS } from "../constants/rawMaterialTransformation.constant"
+import type { OperationSnapshot } from "../schemas/transformationOperation.schema"
+import { resolveTransformationOperation } from "./transformationOperation.service"
+import { acquireTransformationWriteLock, calculationColumns, recordTransformationRevision } from "./transformationHistory"
+import { recalculateAffectedTransformations } from "./transformationRecalculation.service"
 import type { PreviewRawMaterialTransformationInput, SaveRawMaterialTransformationInput } from "../schemas/rawMaterialTransformation.schema"
 import {
     calculateTransformation,
     TransformationCalculationInput,
     TransformationCalculationResult,
-    TransformationCostInput,
 } from "./rawMaterialTransformationCalculation"
-
-// Todas las escrituras del módulo se serializan con un único lock transaccional: son operaciones
-// administrativas poco frecuentes y un mismo origen puede alimentar varias transformaciones, así que
-// esto evita interbloqueos entre un guardado y el recálculo de sus hermanas.
-const WRITE_LOCK_KEYS = { namespace: 174226, key: 2 }
 
 const SOURCE_INCLUDE = { model: UnprocessedRawMaterial, as: "unprocessedRawMaterial" }
 const PROCESSED_INCLUDE = {
@@ -35,12 +37,10 @@ const num = (value: unknown): number => Number(value)
 const nullableNum = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value))
 const categoryOrder = (category: string) => TRANSFORMATION_COST_CATEGORIES.indexOf(category as never)
 
+const acquireWriteLock = acquireTransformationWriteLock
+
 function lowerEquals(column: string, value: string) {
     return sqlWhere(fn("lower", col(column)), value.toLowerCase())
-}
-
-async function acquireWriteLock(transaction: Transaction): Promise<void> {
-    await sequelize.query("SELECT pg_advisory_xact_lock(:namespace, :key)", { replacements: WRITE_LOCK_KEYS, transaction })
 }
 
 function assertDistinctCodes(input: SaveRawMaterialTransformationInput): void {
@@ -58,8 +58,25 @@ async function assertProcessedCodeAvailable(code: string, excludeId: number | un
     if (existing) throw new AppError(409, "errors.raw_material_code_already_exists", { code })
 }
 
+// Al crear, la salida puede ser un registro del catálogo que todavía no tiene transformación (creado a
+// mano o por Excel): se vincula solo si el formulario lo confirmó. Si ya tiene transformación, se
+// rechaza: cada materia prima del catálogo tiene como máximo una.
+async function resolveProcessedRawMaterial(input: SaveRawMaterialTransformationInput, catalogCostPerPound: number, transaction: Transaction): Promise<{ rawMaterial: RawMaterial; previousCatalogCostPerPound: number | string | null }> {
+    const existing = await RawMaterial.findOne({ where: lowerEquals("code", input.processedCode), transaction, lock: transaction.LOCK.UPDATE })
+    if (!existing) return { rawMaterial: await createProcessedRawMaterial(input, catalogCostPerPound, transaction), previousCatalogCostPerPound: null }
+    const managed = await RawMaterialTransformation.findOne({ where: { processedRawMaterialId: existing.id }, attributes: ["id"], transaction })
+    if (managed) throw new AppError(409, "errors.raw_material_transformation_exists", { code: existing.code })
+    if (!input.linkExistingRawMaterial) throw new AppError(409, "errors.raw_material_code_already_exists", { code: input.processedCode })
+    // Se conserva el código del catálogo tal como está escrito.
+    // Costo anterior tal como está guardado (texto DECIMAL exacto): un Number alteraría la última cifra del historial.
+    const previousCatalogCostPerPound = existing.costPerUnit ?? null
+    await updateProcessedRawMaterial(existing, { ...input, processedCode: existing.code }, catalogCostPerPound, transaction)
+    return { rawMaterial: existing, previousCatalogCostPerPound }
+}
+
 function toCalculationInput(input: PreviewRawMaterialTransformationInput): TransformationCalculationInput {
     return {
+        inputQuantityPounds: input.inputQuantityPounds,
         inputCostPerPound: input.inputCostPerPound,
         freightPerPound: input.freightPerPound,
         yieldPercentage: input.yieldPercentage,
@@ -67,54 +84,40 @@ function toCalculationInput(input: PreviewRawMaterialTransformationInput): Trans
     }
 }
 
-function storedCalculationInput(transformation: RawMaterialTransformation, source: UnprocessedRawMaterial, costs: RawMaterialTransformationCost[]): TransformationCalculationInput {
+function transformationColumns(input: SaveRawMaterialTransformationInput, calculation: TransformationCalculationResult, operationSnapshot: OperationSnapshot | null) {
     return {
-        inputCostPerPound: source.costPerPound,
-        freightPerPound: transformation.freightPerPound,
-        yieldPercentage: transformation.yieldPercentage,
-        costs: [...costs].sort((a, b) => a.sortOrder - b.sortOrder).map(cost => ({
-            category: cost.category,
-            conceptName: cost.conceptName,
-            amount: cost.amount,
-            costBasis: cost.costBasis,
-            poundsPerUnit: cost.poundsPerUnit,
-        }) as TransformationCostInput),
-    }
-}
-
-function calculationColumns(calculation: TransformationCalculationResult) {
-    return {
-        inputCostUsdPerPound: calculation.inputCostUsdPerPound,
-        freightUsdPerPound: calculation.freightUsdPerPound,
-        rawMaterialCostUsd: calculation.rawMaterialCostUsd,
-        directLaborCostUsd: calculation.directLaborCostUsd,
-        packagingCostUsd: calculation.packagingCostUsd,
-        otherCostUsd: calculation.otherCostUsd,
-        processedCostUsd: calculation.processedCostUsd,
-    }
-}
-
-function transformationColumns(input: SaveRawMaterialTransformationInput, calculation: TransformationCalculationResult) {
-    return {
+        operationSnapshot,
         freightPerPound: input.freightPerPound,
         yieldPercentage: input.yieldPercentage,
         ...calculationColumns(calculation),
     }
 }
 
-// El origen se identifica por su código (sin distinguir mayúsculas). Si ya existe, sus datos se
-// actualizan con lo enviado; costChanged indica que hay que recalcular las transformaciones hermanas.
-async function upsertSource(input: SaveRawMaterialTransformationInput, transaction: Transaction): Promise<{ source: UnprocessedRawMaterial; costChanged: boolean }> {
-    const values = {
-        code: input.unprocessedCode,
-        displayName: input.unprocessedName,
-        costPerPound: input.inputCostPerPound,
+// El origen se elige del catálogo de materias primas de origen por su código (sin distinguir
+// mayúsculas); la transformación nunca lo crea ni cambia su nombre o costo: eso se hace en su
+// pantalla de mantenimiento. El costo enviado debe ser el vigente: si cambió después de la vista
+// previa, el usuario vería un costo que no es el que se guardaría.
+// El formulario envía el costo que leyó del origen como Number (puede perder la última cifra de un DECIMAL
+// 24,12): ese mismo número cuenta como vigente, y el cálculo usa el DECIMAL guardado, no el Number acortado.
+async function requireSource(input: SaveRawMaterialTransformationInput, transaction: Transaction): Promise<{ source: UnprocessedRawMaterial; input: SaveRawMaterialTransformationInput }> {
+    const source = await UnprocessedRawMaterial.findOne({ where: lowerEquals("code", input.unprocessedCode), transaction })
+    if (!source) throw new AppError(422, "errors.transformation_source_not_found", { code: input.unprocessedCode })
+    const inputCostPerPound = keepStoredWhenUnchanged(input.inputCostPerPound, source.costPerPound)
+    // Se compara a la escala guardada (DECIMAL 24,12): el formulario puede enviar más decimales.
+    const sent = toDecimal(inputCostPerPound).toDecimalPlaces(TRANSFORMATION_STORAGE_DECIMALS, Decimal.ROUND_HALF_UP)
+    if (!toDecimal(source.costPerPound).equals(sent)) {
+        throw new AppError(409, "errors.transformation_source_cost_changed", { code: source.code })
     }
-    const existing = await UnprocessedRawMaterial.findOne({ where: lowerEquals("code", input.unprocessedCode), transaction })
-    if (!existing) return { source: await UnprocessedRawMaterial.create(values, { transaction }), costChanged: false }
-    const costChanged = !toDecimal(existing.costPerPound).equals(toDecimal(input.inputCostPerPound))
-    await existing.update(values, { transaction })
-    return { source: existing, costChanged }
+    // La recuperación es la del origen (única por fruta); se edita en Materias primas de origen.
+    if (source.yieldPercentage == null) throw new AppError(422, "errors.transformation_source_yield_required", { code: source.code })
+    const yieldPercentage = keepStoredWhenUnchanged(input.yieldPercentage, source.yieldPercentage)
+    if (!toDecimal(source.yieldPercentage).equals(toDecimal(yieldPercentage).toDecimalPlaces(4, Decimal.ROUND_HALF_UP))) {
+        throw new AppError(409, "errors.transformation_source_yield_changed", { code: source.code })
+    }
+    // Tipo de materia prima: el del origen (2026-12-03); un origen antiguo sin tipo acepta el que envía el formulario.
+    const ingredientType = source.ingredientType ?? input.ingredientType
+    if (!ingredientType) throw new AppError(422, "errors.transformation_source_type_required", { code: source.code })
+    return { source, input: { ...input, inputCostPerPound, yieldPercentage, ingredientType } }
 }
 
 async function writeCosts(transformationId: number, input: SaveRawMaterialTransformationInput, calculation: TransformationCalculationResult, transaction: Transaction): Promise<void> {
@@ -126,7 +129,7 @@ async function writeCosts(transformationId: number, input: SaveRawMaterialTransf
         amount: cost.amount,
         costBasis: cost.costBasis,
         poundsPerUnit: cost.poundsPerUnit ?? null,
-        costUsdPerProcessedPound: calculation.lines[index].costUsdPerProcessedPound,
+        costUsdPerProcessedPound: calculation.exact.lines[index] as unknown as number,
         sortOrder: index,
     })), { transaction })
 }
@@ -172,37 +175,6 @@ async function updateProcessedRawMaterial(rawMaterial: RawMaterial, input: SaveR
     await syncEnglishName(rawMaterial.id, input.processedNameEn, transaction)
 }
 
-// Recalcula con los datos guardados (y el costo actual del origen) y propaga el resultado al
-// catálogo. Las líneas de costo se actualizan también, por si su valor guardado hubiera quedado
-// desalineado.
-async function applyStoredCalculation(transformation: RawMaterialTransformation, source: UnprocessedRawMaterial, transaction: Transaction): Promise<void> {
-    const costs = transformation.costs ?? await RawMaterialTransformationCost.findAll({ where: { transformationId: transformation.id }, transaction })
-    const ordered = [...costs].sort((a, b) => a.sortOrder - b.sortOrder)
-    const calculation = calculateTransformation(storedCalculationInput(transformation, source, ordered))
-    await transformation.update(calculationColumns(calculation), { transaction })
-    for (const [index, cost] of ordered.entries()) {
-        const value = calculation.lines[index].costUsdPerProcessedPound
-        if (!toDecimal(cost.costUsdPerProcessedPound).equals(value)) await cost.update({ costUsdPerProcessedPound: value }, { transaction })
-    }
-    await RawMaterial.update({ costPerUnit: calculation.catalogCostPerPound }, { where: { id: transformation.processedRawMaterialId }, transaction })
-}
-
-async function recalculateSiblings(source: UnprocessedRawMaterial, excludeId: number, transaction: Transaction): Promise<number> {
-    const siblings = await RawMaterialTransformation.findAll({
-        where: { unprocessedRawMaterialId: source.id, id: { [Op.ne]: excludeId } },
-        include: [{ model: RawMaterialTransformationCost, as: "costs" }],
-        order: [["id", "ASC"]],
-        transaction,
-    })
-    for (const sibling of siblings) await applyStoredCalculation(sibling, source, transaction)
-    return siblings.length
-}
-
-async function removeSourceIfUnused(sourceId: number, transaction: Transaction): Promise<void> {
-    const remaining = await RawMaterialTransformation.count({ where: { unprocessedRawMaterialId: sourceId }, transaction })
-    if (remaining === 0) await UnprocessedRawMaterial.destroy({ where: { id: sourceId }, transaction })
-}
-
 function toListItem(transformation: RawMaterialTransformation) {
     const source = transformation.unprocessedRawMaterial
     const processed = transformation.processedRawMaterial
@@ -212,6 +184,7 @@ function toListItem(transformation: RawMaterialTransformation) {
         unprocessedCode: source.code,
         unprocessedName: source.displayName,
         inputCostPerPound: num(source.costPerPound),
+        sourceUpdatedAt: source.updatedAt as Date,
         processedRawMaterialId: processed.id,
         processedCode: processed.code,
         processedName: processed.displayName,
@@ -220,6 +193,7 @@ function toListItem(transformation: RawMaterialTransformation) {
         yieldPercentage: num(transformation.yieldPercentage),
         inputCostUsdPerPound: num(transformation.inputCostUsdPerPound),
         processedCostUsd: num(transformation.processedCostUsd),
+        revision: transformation.revision ?? 0,
         createdAt: transformation.createdAt,
         updatedAt: transformation.updatedAt,
     }
@@ -266,6 +240,8 @@ async function getTransformationById(id: number) {
         packagingCostUsd: num(transformation.packagingCostUsd),
         otherCostUsd: num(transformation.otherCostUsd),
         siblingCount,
+        operationSnapshot: transformation.operationSnapshot ?? null,
+        quantitySnapshot: transformation.quantitySnapshot ?? null,
         costs: costs.map(cost => ({
             id: cost.id,
             category: cost.category,
@@ -280,86 +256,126 @@ async function getTransformationById(id: number) {
 
 export type RawMaterialTransformationDetail = Awaited<ReturnType<typeof getTransformationById>>
 
-async function listSources() {
-    const sources = await UnprocessedRawMaterial.findAll({
-        include: [{ model: RawMaterialTransformation, as: "transformations", attributes: ["id"] }],
-        order: [["code", "ASC"]],
+// Solo calcula: nunca escribe. El frontend la usa para la vista previa del resumen.
+// Mismo cálculo que guardar (operación resuelta con las versiones vigentes), dentro de una transacción abierta.
+export async function calculateTransformationInTransaction(input: PreviewRawMaterialTransformationInput, transaction: Transaction): Promise<TransformationCalculationResult & { operationSnapshot?: OperationSnapshot }> {
+    const operationSnapshot = input.operation ? await resolveTransformationOperation(input.operation, transaction, input.yieldPercentage) : null
+    return { ...calculateTransformation({ ...toCalculationInput(input), operationSnapshot }), operationSnapshot: operationSnapshot ?? undefined }
+}
+
+async function previewTransformation(input: PreviewRawMaterialTransformationInput) {
+    if (!input.operation) return calculateTransformation(toCalculationInput(input))
+    return sequelize.transaction(async transaction => {
+        const operationSnapshot = await resolveTransformationOperation(input.operation!, transaction, input.yieldPercentage)
+        return { ...calculateTransformation({ ...toCalculationInput(input), operationSnapshot }), operationSnapshot }
     })
-    return sources.map(source => ({
-        id: source.id,
-        code: source.code,
-        displayName: source.displayName,
-        costPerPound: num(source.costPerPound),
-        transformationCount: source.transformations?.length ?? 0,
+}
+
+function assertOperationIdentity(input: SaveRawMaterialTransformationInput, id?: number) {
+    const operation = input.operation
+    if (!operation) return
+    if (operation.sourceCode.toLowerCase() !== input.unprocessedCode.toLowerCase() || operation.targetCode.toLowerCase() !== input.processedCode.toLowerCase()) {
+        throw new AppError(422, "errors.transformation_configuration_mismatch")
+    }
+    if (operation.mode === "saved" && operation.savedTransformationId !== id) {
+        throw new AppError(422, "errors.transformation_operation_invalid")
+    }
+}
+
+async function createTransformation(input: SaveRawMaterialTransformationInput, userId: number) {
+    // Errores de datos antes de abrir la transacción (el núcleo los repite para quien lo llame directo).
+    assertDistinctCodes(input)
+    assertOperationIdentity(input)
+    calculateTransformation(toCalculationInput(input))
+    const id = await sequelize.transaction(transaction => createTransformationInTransaction(input, userId, transaction))
+    return getTransformationById(id)
+}
+
+// Núcleos de crear/editar dentro de una transacción ya abierta: los usan estos endpoints y "Guardar ruta y
+// actualizar costo" (productionRouteOutput.service), con el mismo cálculo, revisiones y costo de catálogo.
+export async function createTransformationInTransaction(submitted: SaveRawMaterialTransformationInput, userId: number, transaction: Transaction, reason?: string): Promise<number> {
+    assertDistinctCodes(submitted)
+    assertOperationIdentity(submitted)
+    calculateTransformation(toCalculationInput(submitted))
+    await acquireWriteLock(transaction)
+    const { source, input } = await requireSource(submitted, transaction)
+    const operationSnapshot = input.operation ? await resolveTransformationOperation(input.operation, transaction, input.yieldPercentage) : null
+    const calculation = calculateTransformation({ ...toCalculationInput(input), operationSnapshot })
+    const { rawMaterial, previousCatalogCostPerPound } = await resolveProcessedRawMaterial(input, calculation.exact.processedCostUsd as unknown as number, transaction)
+    const transformation = await RawMaterialTransformation.create({
+        unprocessedRawMaterialId: source.id,
+        processedRawMaterialId: rawMaterial.id,
+        ...transformationColumns(input, calculation, operationSnapshot),
+    }, { transaction })
+    await writeCosts(transformation.id, input, calculation, transaction)
+    await recordTransformationRevision({ transformation, source, costs: input.costs, calculation, operationSnapshot, userId, previousCatalogCostPerPound,
+        trigger: "create", reason: reason ?? (previousCatalogCostPerPound == null ? "Creación de la transformación" : `Creación vinculando la materia prima existente ${rawMaterial.code}`) }, transaction)
+    return transformation.id
+}
+
+async function updateTransformation(id: number, input: SaveRawMaterialTransformationInput, userId: number) {
+    assertDistinctCodes(input)
+    assertOperationIdentity(input, id)
+    calculateTransformation(toCalculationInput(input))
+    await sequelize.transaction(transaction => updateTransformationInTransaction(id, input, userId, transaction))
+    return getTransformationById(id)
+}
+
+export async function updateTransformationInTransaction(id: number, submitted: SaveRawMaterialTransformationInput, userId: number, transaction: Transaction, reason?: string): Promise<void> {
+    assertDistinctCodes(submitted)
+    assertOperationIdentity(submitted, id)
+    calculateTransformation(toCalculationInput(submitted))
+    await acquireWriteLock(transaction)
+    const transformation = await RawMaterialTransformation.findByPk(id, { transaction })
+    if (!transformation) throw new NotFoundError("RawMaterialTransformation", id)
+    // Si otra persona guardó, o un cambio de origen/plantilla la recalculó desde que se abrió el
+    // formulario, se rechaza en vez de pisar ese costo.
+    if ((transformation.revision ?? 0) !== submitted.expectedRevision) throw new AppError(409, "errors.raw_material_transformation_version_conflict")
+    const rawMaterial = await RawMaterial.findByPk(transformation.processedRawMaterialId, { transaction })
+    if (!rawMaterial) throw new NotFoundError("RawMaterial", transformation.processedRawMaterialId)
+    await assertProcessedCodeAvailable(submitted.processedCode, rawMaterial.id, transaction)
+    const { source, input } = await requireSource(submitted, transaction)
+    const operationSnapshot = input.operation ? await resolveTransformationOperation(input.operation, transaction, input.yieldPercentage) : null
+    const calculation = calculateTransformation({ ...toCalculationInput(input), operationSnapshot })
+    const previousCatalogCostPerPound = rawMaterial.costPerUnit ?? null
+    await updateProcessedRawMaterial(rawMaterial, input, calculation.exact.processedCostUsd as unknown as number, transaction)
+    await transformation.update({ unprocessedRawMaterialId: source.id, ...transformationColumns(input, calculation, operationSnapshot) }, { transaction })
+    await RawMaterialTransformationCost.destroy({ where: { transformationId: id }, transaction })
+    await writeCosts(id, input, calculation, transaction)
+    await recordTransformationRevision({ transformation, source, costs: input.costs, calculation, operationSnapshot, userId, previousCatalogCostPerPound,
+        trigger: "update", reason: reason ?? "Edición de la transformación" }, transaction)
+}
+
+// Recalcula con los datos guardados y el costo actual del origen, con el mismo motor que los
+// recálculos automáticos (y deja su revisión en el historial).
+async function recalculateTransformation(id: number, userId: number) {
+    await sequelize.transaction(async transaction => {
+        await acquireWriteLock(transaction)
+        const recalculated = await recalculateAffectedTransformations({ kind: "manual", transformationId: id }, { userId, transaction })
+        if (!recalculated.length) throw new NotFoundError("RawMaterialTransformation", id)
+    })
+    return getTransformationById(id)
+}
+
+// Historial de costos (cada guardado o recálculo): motivo, autor y costo de catálogo anterior → nuevo.
+async function listTransformationRevisions(id: number) {
+    if (!await RawMaterialTransformation.findByPk(id, { attributes: ["id"] })) throw new NotFoundError("RawMaterialTransformation", id)
+    const rows = await RawMaterialTransformationRevision.findAll({
+        where: { transformationId: id }, order: [["revision", "DESC"]],
+        attributes: ["revision", "trigger", "reason", "previousCatalogCostPerPound", "catalogCostPerPound", "processedCostUsd", "createdAt"],
+        include: [{ model: User, as: "createdByUser", attributes: ["name"] }],
+    })
+    return rows.map(row => ({
+        revision: row.revision, trigger: row.trigger, reason: row.reason, createdByName: row.createdByUser?.name ?? null,
+        savedAt: row.createdAt as Date, previousCatalogCostPerPound: nullableNum(row.previousCatalogCostPerPound),
+        catalogCostPerPound: num(row.catalogCostPerPound), processedCostUsd: num(row.processedCostUsd),
     }))
 }
 
-// Solo calcula: nunca escribe. El frontend la usa para la vista previa del resumen.
-function previewTransformation(input: PreviewRawMaterialTransformationInput): TransformationCalculationResult {
-    return calculateTransformation(toCalculationInput(input))
-}
-
-async function createTransformation(input: SaveRawMaterialTransformationInput) {
-    assertDistinctCodes(input)
-    const calculation = calculateTransformation(toCalculationInput(input))
-    const id = await sequelize.transaction(async transaction => {
-        await acquireWriteLock(transaction)
-        await assertProcessedCodeAvailable(input.processedCode, undefined, transaction)
-        const { source, costChanged } = await upsertSource(input, transaction)
-        const rawMaterial = await createProcessedRawMaterial(input, calculation.catalogCostPerPound, transaction)
-        const transformation = await RawMaterialTransformation.create({
-            unprocessedRawMaterialId: source.id,
-            processedRawMaterialId: rawMaterial.id,
-            ...transformationColumns(input, calculation),
-        }, { transaction })
-        await writeCosts(transformation.id, input, calculation, transaction)
-        if (costChanged) await recalculateSiblings(source, transformation.id, transaction)
-        return transformation.id
-    })
-    return getTransformationById(id)
-}
-
-async function updateTransformation(id: number, input: SaveRawMaterialTransformationInput) {
-    assertDistinctCodes(input)
-    const calculation = calculateTransformation(toCalculationInput(input))
-    await sequelize.transaction(async transaction => {
-        await acquireWriteLock(transaction)
-        const transformation = await RawMaterialTransformation.findByPk(id, { transaction })
-        if (!transformation) throw new NotFoundError("RawMaterialTransformation", id)
-        const rawMaterial = await RawMaterial.findByPk(transformation.processedRawMaterialId, { transaction })
-        if (!rawMaterial) throw new NotFoundError("RawMaterial", transformation.processedRawMaterialId)
-        await assertProcessedCodeAvailable(input.processedCode, rawMaterial.id, transaction)
-        const previousSourceId = transformation.unprocessedRawMaterialId
-        const { source, costChanged } = await upsertSource(input, transaction)
-        await updateProcessedRawMaterial(rawMaterial, input, calculation.catalogCostPerPound, transaction)
-        await transformation.update({ unprocessedRawMaterialId: source.id, ...transformationColumns(input, calculation) }, { transaction })
-        await RawMaterialTransformationCost.destroy({ where: { transformationId: id }, transaction })
-        await writeCosts(id, input, calculation, transaction)
-        if (costChanged) await recalculateSiblings(source, id, transaction)
-        if (previousSourceId !== source.id) await removeSourceIfUnused(previousSourceId, transaction)
-    })
-    return getTransformationById(id)
-}
-
-async function recalculateTransformation(id: number) {
-    await sequelize.transaction(async transaction => {
-        await acquireWriteLock(transaction)
-        const transformation = await RawMaterialTransformation.findByPk(id, {
-            include: [{ model: RawMaterialTransformationCost, as: "costs" }],
-            transaction,
-        })
-        if (!transformation) throw new NotFoundError("RawMaterialTransformation", id)
-        const source = await UnprocessedRawMaterial.findByPk(transformation.unprocessedRawMaterialId, { transaction })
-        if (!source) throw new NotFoundError("UnprocessedRawMaterial", transformation.unprocessedRawMaterialId)
-        await applyStoredCalculation(transformation, source, transaction)
-    })
-    return getTransformationById(id)
-}
-
 export const rawMaterialTransformationService = {
+    listTransformationRevisions,
     listTransformations,
     getTransformationById,
-    listSources,
     previewTransformation,
     createTransformation,
     updateTransformation,

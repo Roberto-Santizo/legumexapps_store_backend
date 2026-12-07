@@ -1,9 +1,10 @@
+import { fitsScale } from "../../../shared/schemas/decimalInput.schema"
 import z from "zod"
 
 export const createProductVariantUnitMaterialSchema = z.object({
     productVariantId: z.number().int().positive(),
     packagingId: z.number().int().positive(),
-    quantityPerUnit: z.number().positive().max(99999999.99).multipleOf(0.01),
+    quantityPerUnit: z.number().positive().max(99999999.99).multipleOf(0.01).refine(value => fitsScale(value, 2), { message: "errors.decimal_too_many_digits" }),
     // Grupos de opciones: null (default) es una fila fija. Un nombre de grupo la marca como alternativa
     // dentro de ese grupo; el servicio normaliza el nombre (espacios, grafía de un grupo ya existente).
     optionGroup: z.string().trim().min(1).max(60).nullable().default(null),

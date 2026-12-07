@@ -1,4 +1,5 @@
 import type { ParsedWorkbook, ParsedRow, ParsedWorksheet } from "../../../shared/utils/parsedWorkbook"
+import { parseExactNumber, zodIssueKey } from "../../../shared/utils/exactNumber.util"
 import ExcelJS from "exceljs"
 import sequelize from "../../../database/connection"
 import Product from "../models/Product.model"
@@ -50,7 +51,7 @@ function roundForMessage(value: number): number {
 
 function parseOptionalNumber(value: ImportCellValue): number | undefined {
     if (value === null || String(value).trim() === "") return undefined
-    return Number(value)
+    return parseExactNumber(value)
 }
 
 function resolveProductField(rawSku: ImportCellValue, productsByVariantSku: Map<string, Product>, ctx: RowValidation): Product | undefined {
@@ -85,7 +86,7 @@ function collectRowZodIssues(candidate: unknown, manuallyValidatedFields: Set<st
     for (const issue of result.error.issues) {
         const field = issue.path.join(".") || "row"
         if (manuallyValidatedFields.has(field)) continue
-        issues.push({ row: rowNumber, field, key: `errors.zod.${issue.code}`, params: { defaultValue: issue.message } })
+        issues.push({ row: rowNumber, field, ...zodIssueKey(issue) })
     }
     return issues
 }

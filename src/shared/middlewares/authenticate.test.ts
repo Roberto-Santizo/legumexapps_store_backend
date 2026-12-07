@@ -34,12 +34,12 @@ describe("authenticate (JWT de staff)", () => {
         expect(deactivated.user).toBeUndefined()
     })
 
-    it("fails closed when account persistence cannot be checked", async () => {
+    it("fails closed when account persistence cannot be checked, with 503 so a database hiccup does not end the session", async () => {
         activeAccount.mockRejectedValue(new Error("synthetic unavailable database"))
         const next = jest.fn()
         const req = fakeReq(`Bearer ${sign({ sub: 7, type: "staff", permissions: [] })}`)
         await authenticate(req, res, next)
-        expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 401 }))
+        expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 503, key: "errors.account_check_unavailable" }))
         expect(req.user).toBeUndefined()
     })
 

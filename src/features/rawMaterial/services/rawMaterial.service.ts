@@ -1,10 +1,12 @@
 import type { ParsedWorkbook, ParsedRow, ParsedWorksheet } from "../../../shared/utils/parsedWorkbook"
+import { keepStoredWhenUnchanged, parseExactNumber, zodIssueKey } from "../../../shared/utils/exactNumber.util"
 import { Op, WhereOptions } from "sequelize"
 import ExcelJS from "exceljs"
 import RawMaterial from "../models/RawMaterial.model"
 import RawMaterialTranslation from "../models/RawMaterialTranslation.model"
 import RawMaterialTransformation from "../../rawMaterialTransformation/models/RawMaterialTransformation.model"
 import { toDecimal } from "../../../shared/utils/money.util"
+import type { RawMaterialOrigin } from "../constants/rawMaterialOrigin.constant"
 import { unitService } from "../../unit/services/unit.service"
 import { AppError, BulkImportError, NotFoundError, RowIssue } from "../../../shared/errors/AppError"
 import { CreateRawMaterialInput, UpdateRawMaterialInput, RawMaterialTranslationInput, createRawMaterialSchema } from "../schemas/rawMaterial.schema"
@@ -76,8 +78,15 @@ async function assertCodeIsUnique(code: string, excludeId?: number): Promise<voi
     if (existing) throw new AppError(409, "errors.raw_material_code_already_exists", { code })
 }
 
+// Origen y costo. PCI (importada) captura solo su costo por libra, igual que una de planta (2026-12-04: precio,
+// flete y aduana de importación se eliminaron por decisión del dueño).
+function originFields(origin: RawMaterialOrigin, costPerUnit: number | undefined) {
+    return { origin, ...(costPerUnit !== undefined ? { costPerUnit } : {}) }
+}
+
 async function createRawMaterial(input: CreateRawMaterialInput): Promise<RawMaterial> {
-    const { translations, ...rest } = input
+    const { translations, origin, ...fields } = input
+    const rest = { ...fields, ...originFields(origin ?? "plant", fields.costPerUnit) }
     await assertCodeIsUnique(rest.code)
     const urlSlug = await generateUniqueSlug(rest.displayName, async (candidate) => {
         const existing = await RawMaterial.findOne({ where: { urlSlug: candidate } })
@@ -99,7 +108,14 @@ async function assertCostNotManagedByTransformation(rawMaterial: RawMaterial, co
 
 async function updateRawMaterial(id: number, input: UpdateRawMaterialInput): Promise<RawMaterial> {
     const rawMaterial = await getRawMaterialById(id)
-    const { translations, ...rest } = input
+    const { translations, origin, ...fields } = input
+    // Sin origen en la petición se conserva el actual.
+    const nextOrigin = origin ?? rawMaterial.origin ?? "plant"
+    if (nextOrigin === "imported" && rawMaterial.transformation) {
+        throw new AppError(409, "errors.raw_material_imported_managed_by_transformation", { code: rawMaterial.code })
+    }
+    const costPerUnit = keepStoredWhenUnchanged(fields.costPerUnit, rawMaterial.costPerUnit)
+    const rest = { ...fields, ...originFields(nextOrigin, costPerUnit) }
     await assertCostNotManagedByTransformation(rawMaterial, rest.costPerUnit)
     if (rest.code) await assertCodeIsUnique(rest.code, id)
     const poundUnit = await unitService.findOrCreatePoundUnit()
@@ -160,7 +176,7 @@ function buildRawMaterialImportCandidate(fields: {
         code: fields.rawCode === null ? fields.rawCode : String(fields.rawCode).trim(),
         displayName: typeof fields.rawDisplayName === "string" ? fields.rawDisplayName.trim() : fields.rawDisplayName,
         ingredientType: fields.resolvedType,
-        costPerUnit: fields.rawCostPerUnit === null || fields.rawCostPerUnit === "" ? undefined : Number(fields.rawCostPerUnit),
+        costPerUnit: fields.rawCostPerUnit === null || fields.rawCostPerUnit === "" ? undefined : parseExactNumber(fields.rawCostPerUnit),
         translations: displayNameEn ? { en: { displayName: displayNameEn } } : undefined,
     }
 }
@@ -178,7 +194,7 @@ function collectZodIssues(
     for (const issue of result.error.issues) {
         const field = issue.path.join(".") || "row"
         if (manuallyValidatedFields.has(field)) continue
-        issues.push({ row: rowNumber, field, key: `errors.zod.${issue.code}`, params: { defaultValue: issue.message } })
+        issues.push({ row: rowNumber, field, ...zodIssueKey(issue) })
     }
     return { issues }
 }
@@ -271,7 +287,6 @@ async function processRawMaterialImportRow(
         return null
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- rowIssues vacío arriba garantiza que zod sí validó
     return finalizeRawMaterialImportCandidate(validated!, rowNumber, accumulators)
 }
 

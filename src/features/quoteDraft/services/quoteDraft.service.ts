@@ -1,3 +1,4 @@
+import type { DeliveryTerm } from "../../product/constants/deliveryTerm.constant"
 import { UniqueConstraintError } from "sequelize"
 import QuoteDraft from "../models/QuoteDraft.model"
 import Salesperson from "../../salesperson/models/Salesperson.model"
@@ -13,6 +14,7 @@ export interface DraftCalculation {
     productDisplayName: string
     variantLabel: string | null
     requestedPallets: number
+    deliveryTerm?: DeliveryTerm
     totalCost: number
     breakdown: object
 }
@@ -24,6 +26,7 @@ interface MaterialSnapshotLine {
 }
 
 interface DraftBreakdownSnapshot {
+    deliveryTerm?: DeliveryTerm
     unitMaterials?: MaterialSnapshotLine[]
     intermediateMaterials?: MaterialSnapshotLine[]
     palletMaterials?: MaterialSnapshotLine[]
@@ -38,6 +41,7 @@ interface QuoteDraftListItem {
     productDisplayName: string
     variantLabel: string | null
     requestedPallets: number
+    deliveryTerm?: DeliveryTerm
     totalCost: number
     // Solo nombres de materiales costeados, misma forma que Quote.breakdown -- el frontend la pasa por
     // buildPackagingConfiguration (el mismo helper que el PDF).
@@ -59,7 +63,7 @@ function buildSnapshot(input: object, calculation: DraftCalculation) {
         variantLabel: calculation.variantLabel,
         requestedPallets: calculation.requestedPallets,
         totalCost: calculation.totalCost,
-        input,
+        input: { ...input, ...((calculation.breakdown as DraftBreakdownSnapshot).deliveryTerm ? { deliveryTerm: (calculation.breakdown as DraftBreakdownSnapshot).deliveryTerm } : {}) },
         breakdown: calculation.breakdown,
     }
 }
@@ -145,6 +149,7 @@ async function listDrafts(startDate?: string, endDate?: string, now: Date = new 
                 productDisplayName: draft.productDisplayName,
                 variantLabel: draft.variantLabel,
                 requestedPallets: Number(draft.requestedPallets),
+                ...(breakdown.deliveryTerm ? { deliveryTerm: breakdown.deliveryTerm } : {}),
                 totalCost: Number(draft.totalCost),
                 packaging: {
                     unitMaterials: breakdown.unitMaterials ?? [],

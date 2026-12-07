@@ -144,7 +144,7 @@ function worksheet(data: Buffer | undefined, name: string, strings: string[], bu
             else if (path.slice(0, 5).join("/") === "worksheet/sheetData/row/c/is" && path[path.length - 1] === "t" && !path.includes("rPh")) cell.text += text
             requireData(Math.max(cell.raw.length, cell.text.length, cell.formula.length) <= limits.textLength, "cell text limit")
         },
-        close: (tag, path) => {
+        close: (_tag, path) => {
             if (path.join("/") !== "worksheet/sheetData/row/c" || !cell) return
             let value: ParsedDataValue = null
             if (cell.type === "inlineStr") value = decodedString(cell.text)

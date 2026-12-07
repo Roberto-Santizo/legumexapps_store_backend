@@ -282,3 +282,15 @@ describe("quoteDraftService.listDrafts", () => {
         expectQuoteUntouched()
     })
 })
+
+test("draft JSON preserves the resolved delivery term rather than a stale requested value", async () => {
+    mockFindOne.mockResolvedValue(null)
+    await quoteDraftService.upsertFromCalculation(42, DRAFT_KEY, { ...input, deliveryTerm: "exw" }, { ...calculation, totalCost: 1056.3168, breakdown: { ...calculation.breakdown, deliveryTerm: "delivered", palletCosts: [{ lineTotal: 771.3168 }] } })
+    expect(mockCreate).toHaveBeenLastCalledWith(expect.objectContaining({ totalCost: 1056.3168, input: expect.objectContaining({ deliveryTerm: "delivered" }), breakdown: expect.objectContaining({ deliveryTerm: "delivered" }) }))
+    const row = { id: 1, status: "in_progress", previewCount: 1, productVariantId: 10, productDisplayName: "Synthetic", variantLabel: "1 lb", requestedPallets: 2, totalCost: "1056.3168", breakdown: { deliveryTerm: "delivered" }, get: () => new Date("2026-11-30T14:00:00Z") }
+    mockFindAll.mockResolvedValue([row])
+    const [restored] = await quoteDraftService.listDrafts()
+    expect(restored.deliveryTerm).toBe("delivered")
+    expect(restored.totalCost).toBe(1056.3168)
+    expect(restored.packaging).toEqual({ unitMaterials: [], intermediateMaterials: [], palletMaterials: [] })
+})

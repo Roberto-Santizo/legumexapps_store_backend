@@ -1,6 +1,6 @@
 import z from "zod"
 import { businessDateSchema, isBusinessDateRangeOrdered } from "../../../shared/schemas/businessDate.schema"
-import { CUSTOM_QUOTE_STATUSES } from "../models/CustomQuote.model"
+import { CUSTOM_QUOTE_STATUSES } from "../constants/customQuote.constant"
 
 // Seguimiento admin de cotizaciones a la medida (/admin/custom-quotes). Rango opcional sobre la fecha
 // en que se guardó (createdAt), en días "YYYY-MM-DD" de Guatemala -- mismo contrato que el dashboard y

@@ -69,6 +69,35 @@ describe("loadWorkbookFromBuffer", () => {
         } finally { load.mockRestore() }
     })
 
+    it("reads, with styles, a file whose cell comments use non-Excel part names and absolute targets", async () => {
+        const source = new ExcelJS.Workbook()
+        const sheet = source.addWorksheet("Sueldos")
+        sheet.addRow(["NO. POSICION", "Salario Mensual"])
+        sheet.getCell("B2").value = 0.1267
+        sheet.getCell("B2").numFmt = "0.00%"
+        sheet.getCell("A1").note = "Código de la posición"
+        const zip = await JSZip.loadAsync(await writeWorkbookToBuffer(source))
+        // Same layout as the RR. HH. file that failed (2026-12-01): xl/comments/comment1.xml + commentsDrawing1.vml.
+        const comments = await zip.file("xl/comments1.xml")!.async("string")
+        const vml = await zip.file("xl/drawings/vmlDrawing1.vml")!.async("string")
+        zip.remove("xl/comments1.xml")
+        zip.remove("xl/drawings/vmlDrawing1.vml")
+        zip.file("xl/comments/comment1.xml", comments)
+        zip.file("xl/drawings/commentsDrawing1.vml", vml)
+        zip.file("xl/worksheets/_rels/sheet1.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+            + "<Relationship Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"/xl/comments/comment1.xml\" Id=\"comments\"/>"
+            + "<Relationship Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing\" Target=\"/xl/drawings/commentsDrawing1.vml\" Id=\"anysvml\"/>"
+            + "</Relationships>")
+        const buffer = await zip.generateAsync({ type: "nodebuffer" })
+        await expect(new ExcelJS.Workbook().xlsx.load(buffer as never)).rejects.toThrow("reading 'comments'")
+
+        const workbook = await loadWorkbookFromBuffer(buffer, { requireStyles: true })
+        expect(workbook.worksheets[0].name).toBe("Sueldos")
+        expect(workbook.worksheets[0].getCell("A1").value).toBe("NO. POSICION")
+        expect(workbook.worksheets[0].getCell("B2").value).toBe(0.1267)
+        expect(workbook.worksheets[0].getCell("B2").numFmt).toBe("0.00%")
+    })
+
     it("recovers prefixed workbook XML and worksheets after the exact sheets TypeError", async () => {
         const names = ["Productos y Variantes", "Materiales de Empaque", "INSTRUCCIONES"]
         const buffer = await prefixSpreadsheetNamespaces(await fixture(names), "workbook")

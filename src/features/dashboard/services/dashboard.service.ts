@@ -9,6 +9,7 @@ import ProductTranslation from "../../product/models/ProductTranslation.model"
 import RawMaterial from "../../rawMaterial/models/RawMaterial.model"
 import RawMaterialTranslation from "../../rawMaterial/models/RawMaterialTranslation.model"
 import { toDecimal, roundMoney, sumMoney } from "../../../shared/utils/money.util"
+import { approvedQuoteProfits, type ApprovedQuoteProfit } from "../../quoteReview/services/approvedQuoteProfits"
 import { ContentLanguage, DEFAULT_CONTENT_LANGUAGE, pickTranslatedName } from "../../../shared/utils/translation.util"
 import {
     businessDayKey,
@@ -28,9 +29,16 @@ interface QuoteBreakdownSnapshot {
     rawMaterials?: RawMaterialSnapshotLine[]
 }
 
+// Valores (decisión del dueño, 2026-11-30): "revenue" = PRECIO FINAL aprobado al cliente (ganancia incluida,
+// en centavos); "cost" = costo interno de todas las cotizaciones guardadas. Una cotización aún no aprobada
+// suma costo y cantidad, pero no precio (no lo tiene).
 interface DashboardOverview {
     totalQuotes: number
+    approvedQuotes: number
+    pendingQuotes: number
     totalRevenue: number
+    totalCost: number
+    totalProfit: number
     totalPallets: number
     totalUnits: number
     uniqueSalespeople: number
@@ -41,6 +49,7 @@ interface DashboardTrendPoint {
     bucketStart: string
     count: number
     revenue: number
+    cost: number
 }
 
 interface DashboardTopProduct {
@@ -50,6 +59,7 @@ interface DashboardTopProduct {
     totalUnits: number
     totalPallets: number
     totalRevenue: number
+    totalCost: number
 }
 
 // Autor de las cotizaciones: un representante o, si la guardó el cotizador del admin, el usuario staff
@@ -64,6 +74,7 @@ interface DashboardTopSalesperson {
     quoteCount: number
     totalPallets: number
     totalRevenue: number
+    totalCost: number
 }
 
 interface DashboardTopRawMaterial {
@@ -79,16 +90,23 @@ interface DashboardSummary {
     overview: DashboardOverview
     trend: DashboardTrendPoint[]
     trendGranularity: "day" | "week"
-    // Ordenado por valor cotizado (suma de Quote.totalCost), NO por unidades: sumar bolsas de
+    // Ordenado por precio final aprobado y luego por costo cotizado, NO por unidades: sumar bolsas de
     // presentaciones distintas (500 g vs 2 kg) no es comparable. Alimenta la lista y la dona.
     topProducts: DashboardTopProduct[]
     topSalespeople: DashboardTopSalesperson[]
     topRawMaterials: DashboardTopRawMaterial[]
 }
 
-function buildOverview(quotes: Quote[]): DashboardOverview {
+// Precio final aprobado de cada cotización por id (sin aprobación = no está en el mapa).
+type ApprovedPrices = Map<number, ApprovedQuoteProfit>
+const finalPriceOf = (quote: Quote, approved: ApprovedPrices) => approved.get(quote.id)?.finalPrice ?? 0
+
+function buildOverview(quotes: Quote[], approved: ApprovedPrices): DashboardOverview {
     const totalQuotes = quotes.length
-    const totalRevenue = sumMoney(quotes.map(quote => Number(quote.totalCost)))
+    const approvedInRange = quotes.filter(quote => approved.has(quote.id))
+    const totalRevenue = sumMoney(approvedInRange.map(quote => finalPriceOf(quote, approved)))
+    const totalCost = sumMoney(quotes.map(quote => Number(quote.totalCost)))
+    const totalProfit = sumMoney(approvedInRange.map(quote => approved.get(quote.id)!.profitTotal))
     const totalPallets = quotes.reduce((sum, quote) => sum + Number(quote.requestedPallets), 0)
     const totalUnits = quotes.reduce((sum, quote) => sum + Number(quote.totalUnits), 0)
     // Solo representantes: las cotizaciones guardadas por el admin suman al total, no a este conteo.
@@ -96,11 +114,16 @@ function buildOverview(quotes: Quote[]): DashboardOverview {
 
     return {
         totalQuotes,
+        approvedQuotes: approvedInRange.length,
+        pendingQuotes: totalQuotes - approvedInRange.length,
         totalRevenue,
+        totalCost,
+        totalProfit,
         totalPallets,
         totalUnits,
         uniqueSalespeople,
-        averageQuoteValue: totalQuotes > 0 ? roundMoney(toDecimal(totalRevenue).dividedBy(totalQuotes)) : 0,
+        // Promedio del precio final de las cotizaciones aprobadas (las pendientes no tienen precio).
+        averageQuoteValue: approvedInRange.length > 0 ? roundMoney(toDecimal(totalRevenue).dividedBy(approvedInRange.length)) : 0,
     }
 }
 
@@ -109,6 +132,7 @@ function buildOverview(quotes: Quote[]): DashboardOverview {
 // cotización más antigua/reciente. Días y semanas se cuentan en hora de Guatemala.
 function buildTrend(
     quotes: Quote[],
+    approved: ApprovedPrices,
     startDate?: string,
     endDate?: string
 ): { granularity: "day" | "week"; points: DashboardTrendPoint[] } {
@@ -120,28 +144,31 @@ function buildTrend(
     const lastDay = endDate ?? businessDayKey(new Date(Math.max(...timestamps)))
     const spanDays = Math.max(1, inclusiveDaySpan(firstDay, lastDay))
     const granularity: "day" | "week" = spanDays > MAX_DAILY_BUCKETS ? "week" : "day"
-    const buckets = new Map<string, { count: number; revenue: Decimal }>()
+    const buckets = new Map<string, { count: number; revenue: Decimal; cost: Decimal }>()
     quotes.forEach((quote, index) => {
         const createdAt = createdAts[index]
         const key = granularity === "week" ? businessWeekKey(createdAt) : businessDayKey(createdAt)
-        const bucket = buckets.get(key) ?? { count: 0, revenue: new Decimal(0) }
+        const bucket = buckets.get(key) ?? { count: 0, revenue: new Decimal(0), cost: new Decimal(0) }
         bucket.count += 1
-        bucket.revenue = bucket.revenue.plus(quote.totalCost)
+        bucket.revenue = bucket.revenue.plus(finalPriceOf(quote, approved))
+        bucket.cost = bucket.cost.plus(quote.totalCost)
         buckets.set(key, bucket)
     })
 
     const points = Array.from(buckets.entries())
-        .map(([bucketStart, value]) => ({ bucketStart, count: value.count, revenue: roundMoney(value.revenue) }))
+        .map(([bucketStart, value]) => ({ bucketStart, count: value.count, revenue: roundMoney(value.revenue), cost: roundMoney(value.cost) }))
         .sort((a, b) => a.bucketStart.localeCompare(b.bucketStart))
 
     return { granularity, points }
 }
 
-type ProductAccumulator = Omit<DashboardTopProduct, "totalRevenue"> & { totalRevenue: Decimal }
+type ProductAccumulator = Omit<DashboardTopProduct, "totalRevenue" | "totalCost"> & { totalRevenue: Decimal; totalCost: Decimal }
+// Ranking: primero precio final aprobado y, a igualdad (p. ej. todo pendiente), costo cotizado.
+const byValue = (a: { totalRevenue: number; totalCost: number }, b: { totalRevenue: number; totalCost: number }) => b.totalRevenue - a.totalRevenue || b.totalCost - a.totalCost
 
 // El nombre que queda aquí es el del snapshot más reciente -- solo el respaldo si el producto ya no se
 // encuentra; applyLiveProductNames lo reemplaza por el nombre vivo del catálogo.
-function groupProductsByRealId(quotes: Quote[]): DashboardTopProduct[] {
+function groupProductsByRealId(quotes: Quote[], approved: ApprovedPrices): DashboardTopProduct[] {
     const byProduct = new Map<number | string, ProductAccumulator>()
 
     for (const quote of quotes) {
@@ -154,28 +181,30 @@ function groupProductsByRealId(quotes: Quote[]): DashboardTopProduct[] {
             totalUnits: 0,
             totalPallets: 0,
             totalRevenue: new Decimal(0),
+            totalCost: new Decimal(0),
         }
         entry.productDisplayName = quote.productDisplayName
         entry.quoteCount += 1
         entry.totalUnits += Number(quote.totalUnits)
         entry.totalPallets += Number(quote.requestedPallets)
-        entry.totalRevenue = entry.totalRevenue.plus(quote.totalCost)
+        entry.totalRevenue = entry.totalRevenue.plus(finalPriceOf(quote, approved))
+        entry.totalCost = entry.totalCost.plus(quote.totalCost)
         byProduct.set(key, entry)
     }
 
-    return Array.from(byProduct.values()).map(entry => ({ ...entry, totalRevenue: roundMoney(entry.totalRevenue) }))
+    return Array.from(byProduct.values()).map(entry => ({ ...entry, totalRevenue: roundMoney(entry.totalRevenue), totalCost: roundMoney(entry.totalCost) }))
 }
 
-function buildTopProducts(quotes: Quote[]): DashboardTopProduct[] {
-    return groupProductsByRealId(quotes)
-        .sort((a, b) => b.totalRevenue - a.totalRevenue)
+function buildTopProducts(quotes: Quote[], approved: ApprovedPrices): DashboardTopProduct[] {
+    return groupProductsByRealId(quotes, approved)
+        .sort(byValue)
         .slice(0, TOP_LIST_LIMIT)
 }
 
-type SalespersonAccumulator = Omit<DashboardTopSalesperson, "totalRevenue"> & { totalRevenue: Decimal }
+type SalespersonAccumulator = Omit<DashboardTopSalesperson, "totalRevenue" | "totalCost"> & { totalRevenue: Decimal; totalCost: Decimal }
 
 function authorEntry(quote: Quote): { key: string; entry: SalespersonAccumulator } | null {
-    const base = { quoteCount: 0, totalPallets: 0, totalRevenue: new Decimal(0) }
+    const base = { quoteCount: 0, totalPallets: 0, totalRevenue: new Decimal(0), totalCost: new Decimal(0) }
     const salesperson = quote.quotingSalesperson
     if (salesperson) {
         return {
@@ -193,7 +222,7 @@ function authorEntry(quote: Quote): { key: string; entry: SalespersonAccumulator
     return null
 }
 
-function buildTopSalespeople(quotes: Quote[]): DashboardTopSalesperson[] {
+function buildTopSalespeople(quotes: Quote[], approved: ApprovedPrices): DashboardTopSalesperson[] {
     const bySalesperson = new Map<string, SalespersonAccumulator>()
 
     for (const quote of quotes) {
@@ -203,13 +232,14 @@ function buildTopSalespeople(quotes: Quote[]): DashboardTopSalesperson[] {
         const entry = bySalesperson.get(author.key) ?? author.entry
         entry.quoteCount += 1
         entry.totalPallets += Number(quote.requestedPallets)
-        entry.totalRevenue = entry.totalRevenue.plus(quote.totalCost)
+        entry.totalRevenue = entry.totalRevenue.plus(finalPriceOf(quote, approved))
+        entry.totalCost = entry.totalCost.plus(quote.totalCost)
         bySalesperson.set(author.key, entry)
     }
 
     return Array.from(bySalesperson.values())
-        .map(entry => ({ ...entry, totalRevenue: roundMoney(entry.totalRevenue) }))
-        .sort((a, b) => b.totalRevenue - a.totalRevenue)
+        .map(entry => ({ ...entry, totalRevenue: roundMoney(entry.totalRevenue), totalCost: roundMoney(entry.totalCost) }))
+        .sort(byValue)
         .slice(0, TOP_LIST_LIMIT)
 }
 
@@ -309,19 +339,20 @@ async function getSummary(
         order: [["createdAt", "ASC"]],
     })
 
-    const trend = buildTrend(quotes, startDate, endDate)
+    const approved = await approvedQuoteProfits("fixed")
+    const trend = buildTrend(quotes, approved, startDate, endDate)
     const [topProducts, topRawMaterials] = await Promise.all([
-        applyLiveProductNames(buildTopProducts(quotes), language),
+        applyLiveProductNames(buildTopProducts(quotes, approved), language),
         applyLiveRawMaterialNames(buildTopRawMaterials(quotes), language),
     ])
 
     return {
         range: { startDate: startDate ?? null, endDate: endDate ?? null },
-        overview: buildOverview(quotes),
+        overview: buildOverview(quotes, approved),
         trend: trend.points,
         trendGranularity: trend.granularity,
         topProducts,
-        topSalespeople: buildTopSalespeople(quotes),
+        topSalespeople: buildTopSalespeople(quotes, approved),
         topRawMaterials,
     }
 }

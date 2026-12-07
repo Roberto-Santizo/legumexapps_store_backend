@@ -93,7 +93,16 @@ export async function assertApplicationRole(client: InspectionClient, policy: Da
 }
 
 /** SELECT-only validation; callers supply a read-only transaction on their own connection. */
-export async function assertSchemaReady(client: InspectionClient, sequelize: Sequelize): Promise<void> {
+// Sincronización aditiva: antes de crear lo nuevo se tolera que FALTEN CHECK, funciones o triggers (o que
+// un CHECK tenga una definición anterior), porque la sincronización los instala o reemplaza y después
+// verifica en modo estricto. Lo que sobra (constraints, triggers o funciones ajenas) se rechaza igual.
+export interface SchemaReadinessOptions { missingComplements?: "reject" | "allow" }
+export function checkDefinitionMatches(check: { expression: string }, definition: string): boolean {
+    const expected = check.expression.replace(/([\w".]+)\s+IN\s*\(([^()]+)\)/gi, "$1 = ANY (ARRAY[$2])")
+    return predicateContract(definition) === predicateContract(expected)
+}
+export async function assertSchemaReady(client: InspectionClient, sequelize: Sequelize, options: SchemaReadinessOptions = {}): Promise<void> {
+    const lenient = options.missingComplements === "allow"
     await assertPostgresCapabilities(client)
     await assertNoUnexpectedBehavior(client)
     const contract = currentModelContract(sequelize)
@@ -184,7 +193,8 @@ export async function assertSchemaReady(client: InspectionClient, sequelize: Seq
     }
     for (const expected of contract) {
         const keys = constraints.filter(row => row.table_name === expected.table)
-        const expectedNames = [constraintName(expected.table, [], 'pkey'), ...expected.unique.map(key=>key.name), ...expected.foreign.map(key=>key.name), ...schemaChecks.filter(check=>check.table===expected.table).map(check=>check.name)]
+        const expectedChecks = schemaChecks.filter(check => check.table === expected.table && (!lenient || keys.some(row => row.name === check.name)))
+        const expectedNames = [constraintName(expected.table, [], 'pkey'), ...expected.unique.map(key=>key.name), ...expected.foreign.map(key=>key.name), ...expectedChecks.map(check=>check.name)]
         const notNullFields = columns.filter(row => row.table_name === expected.table && row.not_null).map(row => row.column_name)
         assertTableConstraintInventory(expected.table, keys, expectedNames, notNullFields)
         for (const unique of expected.unique) if (!keys.some(row=>row.name===unique.name && row.kind==='u' && JSON.stringify(row.keys)===JSON.stringify(unique.fields))) return reject(`UNIQUE mismatch ${expected.table}.${unique.name}`)
@@ -199,8 +209,8 @@ export async function assertSchemaReady(client: InspectionClient, sequelize: Seq
         }
     }
     for (const check of schemaChecks) {
-        const expected = check.expression.replace(/([\w".]+)\s+IN\s*\(([^()]+)\)/gi, "$1 = ANY (ARRAY[$2])")
-        if (!constraints.some(row => row.table_name === check.table && row.name === check.name && row.kind === "c" && row.validated && predicateContract(row.definition) === predicateContract(expected))) return reject(`CHECK mismatch ${check.table}.${check.name}`)
+        if (lenient) continue
+        if (!constraints.some(row => row.table_name === check.table && row.name === check.name && row.kind === "c" && row.validated && checkDefinitionMatches(check, row.definition))) return reject(`CHECK mismatch ${check.table}.${check.name}`)
     }
     const { rows: triggers } = await client.query(`SELECT c.relname AS table_name,t.tgname AS name,t.tgenabled AS enabled,t.tgtype AS trigger_type,t.tgnargs AS argument_count,encode(t.tgargs,'hex') AS arguments_hex,
         (t.tgqual IS NULL) AS unconditional,
@@ -209,6 +219,12 @@ export async function assertSchemaReady(client: InspectionClient, sequelize: Seq
         FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
         JOIN pg_namespace pn ON pn.oid=p.pronamespace
         WHERE n.nspname='public' AND NOT t.tgisinternal`)
+    if (lenient) {
+        if (triggers.some(row => !schemaTriggers.some(expected => expected.name === row.name && expected.table === row.table_name))) return reject('unexpected triggers')
+        const { rows: names } = await client.query(`SELECT p.proname AS name FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'`)
+        if (names.some(row => !schemaFunctions.some(expected => expected.name === row.name))) return reject('unexpected PostgreSQL functions')
+        return
+    }
     if (triggers.length!==schemaTriggers.length) return reject('unexpected or missing triggers')
     const { rows: functions } = await client.query(`SELECT p.proname AS name,p.pronargs,p.prosrc AS body,p.prosecdef,p.proconfig,p.provolatile,p.proisstrict,p.proleakproof,p.proparallel,p.prokind,p.procost,p.prorows,p.proretset,p.pronargdefaults,format_type(p.prorettype,NULL) AS returns,l.lanname AS language FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang WHERE n.nspname='public'`)
     if (functions.length!==schemaFunctions.length) return reject('unexpected or missing PostgreSQL functions')

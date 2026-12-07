@@ -42,7 +42,7 @@ class RawMaterial extends BaseCatalogModel {
     // Costo por libra: la unidad la fija el servidor en cada create/update. costUnit/costUnitId se
     // conservan porque el motor los usa para convertir % -> gramos -> costo.
     @Column({
-        type: DataType.DECIMAL(10, 4),
+        type: DataType.DECIMAL(24, 12),
         allowNull: true
     })
     declare costPerUnit: number
@@ -56,6 +56,20 @@ class RawMaterial extends BaseCatalogModel {
 
     @BelongsTo(() => Unit, "costUnitId")
     declare costUnit: Unit
+
+    // Origen (forma de surtido): "plant" = se procesa en planta (su costo sale de Transformación o se
+    // captura a mano, como siempre); "imported" = producto congelado importado (PCI), llega listo y NO
+    // pasa por etapas de transformación. Un producto con al menos una MP importada sale siempre desde
+    // bodega (con reempaque), nunca como PCT. Ver CHECK rawMaterials_origin_check.
+    @Column({
+        type: DataType.STRING(20),
+        allowNull: false,
+        defaultValue: "plant"
+    })
+    declare origin: "plant" | "imported"
+
+    // PCI: por ahora solo se captura el costo por libra (costPerUnit). Precio, flete y aduana de importación se
+    // eliminaron el 2026-12-04 por decisión del dueño; si vuelven a hacer falta se agregan de nuevo.
 
     @HasMany(() => ProductRawMaterial, "rawMaterialId")
     declare productRawMaterials: ProductRawMaterial[]

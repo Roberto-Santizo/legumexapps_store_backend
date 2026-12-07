@@ -1,3 +1,4 @@
+import { permanentlyDeleteCatalog } from "../../../shared/services/permanentCatalogDelete"
 import { Op, WhereOptions } from "sequelize"
 import Category from "../models/Category.model"
 import CategoryTranslation from "../models/CategoryTranslation.model"
@@ -76,10 +77,15 @@ async function setCategoryStatus(id: number, isActive: boolean): Promise<Categor
 }
 
 export const categoryService = {
+    permanentlyDelete,
     listCategories,
     getCategoryById,
     createCategory,
     updateCategory,
     deleteCategory,
     setCategoryStatus,
+}
+
+async function permanentlyDelete(id: number): Promise<void> {
+    await permanentlyDeleteCatalog({ model: Category, id, resource: "Category", owned: [{ model: CategoryTranslation, foreignKey: "categoryId" }], references: [{ model: Category, idKeys: ["categoryId"], objectKeys: ["category", "parentCategory"] }] })
 }

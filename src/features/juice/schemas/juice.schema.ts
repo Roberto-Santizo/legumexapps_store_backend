@@ -1,9 +1,11 @@
+import { fitsScale } from "../../../shared/schemas/decimalInput.schema"
 import { z } from "zod"
+import { decimalInput } from "../../../shared/schemas/decimalInput.schema"
 
 const id = z.number().int().positive().max(2147483647)
-const preciseCost = z.number().nonnegative().max(99999999.999999).multipleOf(0.000001)
+const preciseCost = decimalInput({ scale: 6, max: 99999999.999999 })
 // Source costs retain spreadsheet precision; quote amounts still round to 4 places.
-const sourceCost = z.number().nonnegative().max(9999999999.9999).multipleOf(0.000000000001)
+const sourceCost = decimalInput({ scale: 12, max: 9999999999.9999 })
 const name = z.string().trim().min(1).max(120)
 const code = z.string().trim().min(1).max(60)
 
@@ -32,7 +34,7 @@ export const createLinkedJuiceSchema = createJuiceSchema.extend({ subCategoryId:
 export const createJuicePresentationSchema = z.strictObject({
     juiceId: id,
     displayLabel: name,
-    mlPerBottle: z.number().positive().max(99999999999.999).multipleOf(0.001),
+    mlPerBottle: z.number().positive().max(99999999999.999).multipleOf(0.001).refine(value => fitsScale(value, 3), { message: "errors.decimal_too_many_digits" }),
     bottlesPerCase: id,
     casesPerPallet: id,
     boxUnitCost: sourceCost,
@@ -48,7 +50,7 @@ export const updateJuicePresentationSchema = createJuicePresentationSchema.omit(
 export const createJuiceMixSchema = z.strictObject({
     juiceId: id,
     rawMaterialId: id,
-    percentage: z.number().positive().max(100).multipleOf(0.000001),
+    percentage: z.number().positive().max(100).multipleOf(0.000001).refine(value => fitsScale(value, 6), { message: "errors.decimal_too_many_digits" }),
 })
 export const updateJuiceMixSchema = createJuiceMixSchema.pick({ percentage: true })
 

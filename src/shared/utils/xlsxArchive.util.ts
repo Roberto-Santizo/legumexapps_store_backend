@@ -17,6 +17,48 @@ function crc32(buffer: Buffer): number {
     return (crc ^ 0xffffffff) >>> 0
 }
 
+/** Writes entries back as a classic ZIP without compression (method 0). Used only to hand ExcelJS
+ * an archive repaired in memory; the entries come from readXlsxArchive, so they are already bounded.
+ */
+export function writeStoredZip(files: Map<string, Buffer>): Buffer {
+    const locals: Buffer[] = []
+    const directory: Buffer[] = []
+    let offset = 0
+    for (const [name, data] of files) {
+        const nameBytes = Buffer.from(name, "utf-8")
+        const crc = crc32(data)
+        const local = Buffer.alloc(30)
+        local.writeUInt32LE(0x04034b50, 0)
+        local.writeUInt16LE(20, 4)
+        local.writeUInt16LE(0x0800, 6)
+        local.writeUInt32LE(crc, 14)
+        local.writeUInt32LE(data.length, 18)
+        local.writeUInt32LE(data.length, 22)
+        local.writeUInt16LE(nameBytes.length, 26)
+        const central = Buffer.alloc(46)
+        central.writeUInt32LE(0x02014b50, 0)
+        central.writeUInt16LE(20, 4)
+        central.writeUInt16LE(20, 6)
+        central.writeUInt16LE(0x0800, 8)
+        central.writeUInt32LE(crc, 16)
+        central.writeUInt32LE(data.length, 20)
+        central.writeUInt32LE(data.length, 24)
+        central.writeUInt16LE(nameBytes.length, 28)
+        central.writeUInt32LE(offset, 42)
+        locals.push(local, nameBytes, data)
+        directory.push(central, nameBytes)
+        offset += 30 + nameBytes.length + data.length
+    }
+    const directoryBuffer = Buffer.concat(directory)
+    const end = Buffer.alloc(22)
+    end.writeUInt32LE(0x06054b50, 0)
+    end.writeUInt16LE(files.size, 8)
+    end.writeUInt16LE(files.size, 10)
+    end.writeUInt32LE(directoryBuffer.length, 12)
+    end.writeUInt32LE(offset, 16)
+    return Buffer.concat([...locals, directoryBuffer, end])
+}
+
 function requireZip(condition: boolean, message: string): asserts condition {
     if (!condition) throw new Error(`Invalid or unsupported XLSX ZIP: ${message}`)
 }

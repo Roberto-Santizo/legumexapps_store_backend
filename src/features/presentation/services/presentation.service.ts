@@ -1,4 +1,5 @@
 import type { ParsedWorkbook, ParsedRow, ParsedWorksheet } from "../../../shared/utils/parsedWorkbook"
+import { parseExactNumber, zodIssueKey } from "../../../shared/utils/exactNumber.util"
 import { Op, WhereOptions } from "sequelize"
 import ExcelJS from "exceljs"
 import Presentation from "../models/Presentation.model"
@@ -59,7 +60,7 @@ function buildPresentationImportCandidate(fields: {
 }) {
     return {
         displayLabel: typeof fields.rawDisplayLabel === "string" ? fields.rawDisplayLabel.trim() : fields.rawDisplayLabel,
-        netWeightGrams: fields.rawNetWeightGrams === null || fields.rawNetWeightGrams === "" ? undefined : Number(fields.rawNetWeightGrams),
+        netWeightGrams: fields.rawNetWeightGrams === null || fields.rawNetWeightGrams === "" ? undefined : parseExactNumber(fields.rawNetWeightGrams),
     }
 }
 
@@ -75,7 +76,7 @@ function collectPresentationZodIssues(
     for (const issue of result.error.issues) {
         const field = issue.path.join(".") || "row"
         if (manuallyValidatedFields.has(field)) continue
-        issues.push({ row: rowNumber, field, key: `errors.zod.${issue.code}`, params: { defaultValue: issue.message } })
+        issues.push({ row: rowNumber, field, ...zodIssueKey(issue) })
     }
     return { issues }
 }
@@ -127,7 +128,6 @@ function processPresentationImportRow(
         return null
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- rowIssues vacío arriba garantiza que zod sí validó
     return finalizePresentationImportCandidate(validated!, rowNumber, firstRowByNormalizedLabel, rowIssues)
 }
 

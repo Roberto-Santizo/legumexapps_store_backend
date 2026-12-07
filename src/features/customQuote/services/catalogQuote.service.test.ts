@@ -16,6 +16,8 @@ jest.mock("../../quote/models/Quote.model", () => ({ __esModule: true, default: 
 jest.mock("../../quoteDraft/models/QuoteDraft.model", () => ({ __esModule: true, default: { create: jest.fn(), upsert: jest.fn() } }))
 jest.mock("../../salesperson/models/Salesperson.model", () => ({ __esModule: true, default: { create: jest.fn() } }))
 
+jest.mock("../../rawMaterialTransformation/models/TransformationExchangeRate.model", () => ({ __esModule: true, default: { findByPk: jest.fn() } }))
+import TransformationExchangeRate from "../../rawMaterialTransformation/models/TransformationExchangeRate.model"
 import Product from "../../product/models/Product.model"
 import Juice from "../../juice/models/Juice.model"
 import Ingredient from "../../ingredient/models/Ingredient.model"
@@ -391,4 +393,25 @@ it("binds a new-product preview to its client when confirming an order", async (
     expect(CustomQuote.create).not.toHaveBeenCalled()
     await confirmCatalogQuote(42, { input: chosen, previewToken: preview.previewToken, confirmationKey: key, order: { id: key, clientName: "Selected", clientId: 77 } }, "en")
     expect(CustomQuote.create).toHaveBeenCalledTimes(1)
+})
+
+test("catalog quotes include distribution outside percentages; term is bound to the preview token and safe for representatives", async () => {
+    fixture()
+    const fees = ["831.88546000", "586.11000000", "1590.13987440"].map((valueGtq, index) => ({ id: index + 4, code: `CD-00${index + 4}`, costItem: `Private distribution ${index + 4}`, costType: "distribution", displayName: "Private distribution", currency: "GTQ", valueGtq, calculationType: "per_pallet", translations: [] }))
+    mock(ProcessingCost.findAll).mockResolvedValue([...fees, { id: 8, displayName: "Percent", value: 5, calculationType: "percentage", translations: [] }])
+    mock(TransformationExchangeRate.findByPk).mockResolvedValue({ gtqPerUsd: "7.8", rateDate: "2026-11-30" })
+    const exw = await previewAdminCatalogQuote({ ...input, deliveryTerm: "exw" }, "en")
+    const delivered = await previewAdminCatalogQuote({ ...input, deliveryTerm: "delivered" }, "en")
+    expect(exw.palletCostTotal).toBe(0)
+    expect(delivered.palletCostTotal).toBe(771.3168)
+    expect(Number((delivered.totalCost - exw.totalCost).toFixed(4))).toBe(771.3168)
+    expect(delivered.percentageCostTotal).toBe(exw.percentageCostTotal)
+    expect(delivered.configuration.snapshot.costs.palletCostTotal).toBe(771.3168)
+    const representative = await previewCatalogQuote(1, { ...input, deliveryTerm: "delivered" }, "en")
+    expect(representative.breakdown.deliveryTerm).toBe("delivered")
+    expect(JSON.stringify(representative)).not.toMatch(/CD-00|distribution|palletCost|771\.3168|valueGtq/)
+    await expect(confirmCatalogQuote(1, { input: { ...input, deliveryTerm: "exw" }, previewToken: representative.previewToken, confirmationKey: key }, "en")).rejects.toMatchObject({ statusCode: 409 })
+    const saved = await confirmCatalogQuote(1, { input: { ...input, deliveryTerm: "delivered" }, previewToken: representative.previewToken, confirmationKey: key }, "en")
+    expect(saved.breakdown.deliveryTerm).toBe("delivered")
+    expect(mock(CustomQuote.create)).toHaveBeenLastCalledWith(expect.objectContaining({ palletCostTotal: 771.3168, breakdown: expect.objectContaining({ deliveryTerm: "delivered" }) }), expect.anything())
 })

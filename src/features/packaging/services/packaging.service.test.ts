@@ -23,6 +23,7 @@ import UnitMaterial from "../../product/models/ProductVariantUnitMaterial.model"
 import IntermediateMaterial from "../../product/models/ProductVariantIntermediateMaterial.model"
 import PalletMaterial from "../../product/models/ProductVariantPalletMaterial.model"
 import GenericMaterial from "../../genericPackaging/models/GenericPackagingConfigurationMaterial.model"
+import { getValidRangeSize } from "@microsoft/microsoft-graph-client"
 
 const mockBulkCreate = Packaging.bulkCreate as unknown as jest.Mock
 const mockPackagingFindOne = Packaging.findOne as unknown as jest.Mock
@@ -373,7 +374,6 @@ describe("packagingService.buildPackagingImportTemplate", () => {
         const templateBuffer = await packagingService.buildPackagingImportTemplate()
 
         const workbook = new ExcelJS.Workbook()
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mismo choque de tipos de exceljs documentado en packaging.service.ts
         await workbook.xlsx.load(templateBuffer as any)
         expect(workbook.worksheets.map(sheet => sheet.name)).toEqual(["Empaques", "Valores permitidos"])
         const classification = workbook.getWorksheet("Empaques")!.getCell("A2")
@@ -644,3 +644,4 @@ describe("material type changes preserve existing associations", () => {
         expect(update).not.toHaveBeenCalled()
     })
 })
+

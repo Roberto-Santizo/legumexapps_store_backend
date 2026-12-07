@@ -5,6 +5,8 @@ import palletKitRouter from "../features/palletKit/routes/palletKit.routes"
 import categoryRouter from "../features/category/routes/category.routes"
 import subCategoryRouter from "../features/category/routes/subCategory.routes"
 import productRouter from "../features/product/routes/product.routes"
+import productSetupRouter from "../features/productSetup/routes/productSetup.routes"
+import technicalSheetRouter from "../features/technicalSheet/routes/technicalSheet.routes"
 import productPackagingImportRouter from "../features/product/routes/productPackagingImport.routes"
 import unitRouter from "../features/unit/routes/unit.routes"
 import packagingRouter from "../features/packaging/routes/packaging.routes"
@@ -12,6 +14,10 @@ import presentationRouter from "../features/presentation/routes/presentation.rou
 import rawMaterialRouter from "../features/rawMaterial/routes/rawMaterial.routes"
 import rawMaterialTransformationRouter from "../features/rawMaterialTransformation/routes/rawMaterialTransformation.routes"
 import laborTemplateRouter from "../features/rawMaterialTransformation/routes/laborTemplate.routes"
+import transformationConfigurationRouter from "../features/rawMaterialTransformation/routes/transformationConfiguration.routes"
+import unprocessedRawMaterialRouter from "../features/rawMaterialTransformation/routes/unprocessedRawMaterial.routes"
+import lineCapacityRouter from "../features/rawMaterialTransformation/routes/lineCapacity.routes"
+import repackingCapacityRouter from "../features/rawMaterialTransformation/routes/repackingCapacity.routes"
 import ingredientRouter from "../features/ingredient/routes/ingredient.routes"
 import destinationRouter from "../features/destination/routes/destination.routes"
 import productVariantRouter from "../features/product/routes/productVariant.routes"
@@ -69,6 +75,10 @@ appRouter.use("/admin/juices", juiceRouter)
 appRouter.use("/categories", categoryRouter)
 appRouter.use("/sub-categories", subCategoryRouter)
 appRouter.use("/products", productRouter)
+// Recorrido guiado (GET /products/:id/setup, POST /products/:id/setup/complete).
+appRouter.use("/products", productSetupRouter)
+// Hoja técnica de costos (.xlsx) del cotizador interno: solo administración y gerencia.
+appRouter.use("/technical-sheets", technicalSheetRouter)
 appRouter.use("/product-packaging-materials", productPackagingImportRouter)
 appRouter.use("/units", unitRouter)
 appRouter.use("/packagings", packagingRouter)
@@ -78,6 +88,10 @@ appRouter.use("/presentations", presentationRouter)
 appRouter.use("/raw-materials", rawMaterialRouter)
 appRouter.use("/raw-material-transformations", rawMaterialTransformationRouter)
 appRouter.use("/labor-templates", laborTemplateRouter)
+appRouter.use("/transformation-configurations", transformationConfigurationRouter)
+appRouter.use("/unprocessed-raw-materials", unprocessedRawMaterialRouter)
+appRouter.use("/line-capacities", lineCapacityRouter)
+appRouter.use("/repacking-capacities", repackingCapacityRouter)
 appRouter.use("/ingredients", ingredientRouter)
 appRouter.use("/destinations", destinationRouter)
 appRouter.use("/processing-costs", processingCostRouter)

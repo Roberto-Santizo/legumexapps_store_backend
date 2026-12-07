@@ -117,6 +117,10 @@ class Quote extends Model {
     })
     declare processingCostTotal: number
 
+    // Nullable: old quotes retain their original snapshots and totals.
+    @Column({ type: DataType.DECIMAL(12, 4), allowNull: true })
+    declare palletCostTotal: number | null
+
     // defaultValue 0: sin default, sync({ alter: true }) dejaría las filas existentes con NULL en una
     // columna NOT NULL.
     @Column({

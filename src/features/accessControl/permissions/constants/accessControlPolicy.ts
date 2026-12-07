@@ -23,13 +23,19 @@ const RESOURCE_KEYS = [
 
 const ACTION_SUFFIXES = ["view", "create", "edit", "delete"] as const
 const EXTRA_PERMISSIONS = [
+    { name: "transformationSettings:view" },
+    { name: "transformationSettings:create" },
+    { name: "transformationSettings:edit" },
     { name: "laborTemplates:view" },
     { name: "laborTemplates:create" },
     { name: "laborTemplates:edit" },
+    { name: "laborTemplates:delete" },
     { name: "quotes:view" },
     { name: "quotes:calculate" },
     // Revisión gerencial: ver costos internos de un pedido pendiente, definir la ganancia por libra y aprobarlo.
     { name: "quotes:review" },
+    // Descargar la hoja técnica de costos (Excel con el desglose interno completo): administración y gerencia.
+    { name: "quotes:technicalSheet" },
     { name: "quoteDrafts:view" },
     // Seguimiento de cotizaciones a la medida guardadas: ver (lista + detalle) y editar (estado).
     { name: "customQuotes:view" },

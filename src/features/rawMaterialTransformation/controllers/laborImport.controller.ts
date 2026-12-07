@@ -24,7 +24,7 @@ export const laborImportController = {
             previewHash: result.previewHash, summary: result.summary,
             issues: result.issues.map(issue => ({ sheet: issue.sheet, row: issue.row, field: issue.field, message: req.t(issue.key, issue.params) })),
             templates: result.plans.map(entry => ({
-                code: entry.input.code, displayName: entry.input.displayName, lineCode: entry.input.lineCode,
+                code: entry.input.code, displayName: entry.input.displayName, lineCode: entry.input.lineCode, isNewLine: !!entry.newLine,
                 positions: entry.input.positions.length, includedPositions: entry.calculation.includedPositions,
                 monthlyCostGtq: entry.calculation.total.monthlyGtq, hourlyCostGtq: entry.calculation.total.hourlyGtq,
             })),

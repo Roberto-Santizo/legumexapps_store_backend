@@ -38,6 +38,13 @@ async function store(req:Request, res:Response, next: NextFunction): Promise<voi
     }
 }
 
+async function duplicate(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+        const product = await productService.duplicate(Number(req.params.id), req.body)
+        res.status(201).json({ message: req.t("success.created", { resource: req.t("resources.Product") }), data: product })
+    } catch (error) { next(error) }
+}
+
 async function update(req:Request, res:Response, next:NextFunction): Promise<void>{
     try{
         const productId = Number(req.params.id)
@@ -156,6 +163,8 @@ async function downloadTemplate(req: Request, res: Response, next: NextFunction)
 }
 
 export const productController = {
+    permanentlyDelete,
+    duplicate,
     index,
     show,
     store,
@@ -166,4 +175,11 @@ export const productController = {
     previewImport,
     confirmImport,
     downloadTemplate,
+}
+
+async function permanentlyDelete(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+        await productService.permanentlyDelete(Number(req.params.id))
+        res.json({ message: req.t("success.permanently_deleted") })
+    } catch (error) { next(error) }
 }

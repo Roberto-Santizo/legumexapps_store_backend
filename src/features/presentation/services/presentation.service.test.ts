@@ -103,7 +103,6 @@ describe("presentationService.buildPresentationImportTemplate", () => {
         const templateBuffer = await presentationService.buildPresentationImportTemplate()
 
         const workbook = new ExcelJS.Workbook()
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mismo choque de tipos de exceljs documentado en presentation.service.ts
         await workbook.xlsx.load(templateBuffer as any)
         expect(workbook.worksheets.map(sheet => sheet.name)).toEqual(["Presentaciones", "Instrucciones"])
 

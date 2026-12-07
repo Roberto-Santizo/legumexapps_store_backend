@@ -222,7 +222,6 @@ describe("productRawMaterialImportService.buildProductRawMaterialImportTemplate"
     it("la plantilla descargable trae los encabezados que el importador reconoce", async () => {
         const buffer = await productRawMaterialImportService.buildProductRawMaterialImportTemplate()
         const workbook = new ExcelJS.Workbook()
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mismo cast que excelImport.util.ts
         await workbook.xlsx.load(buffer as any)
         const headerRow = workbook.worksheets[0].getRow(1).values as unknown[]
 

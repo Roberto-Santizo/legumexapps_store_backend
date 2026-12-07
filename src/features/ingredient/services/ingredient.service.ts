@@ -1,4 +1,5 @@
 import type { ParsedWorkbook, ParsedRow, ParsedWorksheet } from "../../../shared/utils/parsedWorkbook"
+import { keepStoredWhenUnchanged, parseExactNumber, zodIssueKey } from "../../../shared/utils/exactNumber.util"
 import { Op, WhereOptions } from "sequelize"
 import ExcelJS from "exceljs"
 import Ingredient from "../models/Ingredient.model"
@@ -76,7 +77,8 @@ async function updateIngredient(id: number, input: UpdateIngredientInput): Promi
     const { translations, ...rest } = input
     if (rest.code) await assertCodeIsUnique(rest.code, id)
     const poundUnit = await unitService.findOrCreatePoundUnit()
-    await ingredient.update({ ...rest, costUnitId: poundUnit.id })
+    // Cambiar el nombre no reescribe un costo guardado con más cifras de las que conserva el Number reenviado.
+    await ingredient.update({ ...rest, ...(rest.costPerUnit !== undefined ? { costPerUnit: keepStoredWhenUnchanged(rest.costPerUnit, ingredient.costPerUnit) } : {}), costUnitId: poundUnit.id })
     await syncEnglishTranslation(id, translations?.en)
     return getIngredientById(id)
 }
@@ -108,7 +110,7 @@ function buildIngredientImportCandidate(fields: {
         // String(...) siempre: un código numérico entrado sin formato de texto llega como number.
         code: fields.rawCode === null ? fields.rawCode : String(fields.rawCode).trim(),
         displayName: typeof fields.rawDisplayName === "string" ? fields.rawDisplayName.trim() : fields.rawDisplayName,
-        costPerUnit: fields.rawCostPerUnit === null || fields.rawCostPerUnit === "" ? undefined : Number(fields.rawCostPerUnit),
+        costPerUnit: fields.rawCostPerUnit === null || fields.rawCostPerUnit === "" ? undefined : parseExactNumber(fields.rawCostPerUnit),
         translations: displayNameEn ? { en: { displayName: displayNameEn } } : undefined,
     }
 }
@@ -120,8 +122,7 @@ function collectZodIssues(candidate: unknown, rowNumber: number): { validated?: 
     const issues: RowIssue[] = result.error.issues.map(issue => ({
         row: rowNumber,
         field: issue.path.join(".") || "row",
-        key: `errors.zod.${issue.code}`,
-        params: { defaultValue: issue.message }
+        ...zodIssueKey(issue),
     }))
     return { issues }
 }

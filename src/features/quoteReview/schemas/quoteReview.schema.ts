@@ -1,5 +1,5 @@
 import z from "zod"
-import { QUOTE_ORDER_REVIEW_STATUSES, QUOTE_REVIEW_DELIVERY_RECIPIENTS } from "../models/QuoteOrderReview.model"
+import { QUOTE_ORDER_REVIEW_STATUSES, QUOTE_REVIEW_DELIVERY_RECIPIENTS } from "../constants/quoteReview.constant"
 import { clientEmailSchema } from "../../client/schemas/client.schema"
 
 // El pedido se identifica por el UUID que comparten sus líneas (breakdown.order.id).

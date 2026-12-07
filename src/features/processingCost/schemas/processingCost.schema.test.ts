@@ -149,3 +149,40 @@ describe("updateProcessingCostSchema -- value/calculationType deben seguir siend
         expect(result.success).toBe(false)
     })
 })
+
+describe("columnas de la hoja técnica (código, rubro, tipo de recurso)", () => {
+    const base = { displayName: "Costo Fabricación Mano De Obra Indirecta", value: 0.234444, calculationType: "per_weight" as const }
+
+    it("normaliza el código a mayúsculas y acepta rubro y tipo", () => {
+        const result = createProcessingCostSchema.parse({ ...base, code: " cf-001 ", costItem: "Mano De Obra Indirecta", costType: "manufacturing" })
+        expect(result).toMatchObject({ code: "CF-001", costType: "manufacturing" })
+        // "Rubro de costo" se eliminó (2026-12-03): si llega, se descarta.
+        expect(result).not.toHaveProperty("costItem")
+    })
+
+    it("un código o rubro vacío se guarda como null", () => {
+        expect(createProcessingCostSchema.parse({ ...base, code: "" })).toMatchObject({ code: null })
+    })
+
+    it("rechaza códigos con espacios o símbolos", () => {
+        expect(createProcessingCostSchema.safeParse({ ...base, code: "CF 001" }).success).toBe(false)
+        expect(createProcessingCostSchema.safeParse({ ...base, code: "CF_001" }).success).toBe(false)
+    })
+
+    it("rechaza un tipo de recurso desconocido", () => {
+        expect(createProcessingCostSchema.safeParse({ ...base, costType: "unrecognized" }).success).toBe(false)
+    })
+})
+
+// Precisión (decisión del dueño, 2026-11-30): hasta 12 decimales, más se rechaza; nunca se redondea en silencio.
+describe("cost precision", () => {
+    it.each([0.00004, 0.000000000001, 0.18521076, 1590.1398744, 0.123456789012])("accepts %p (fits the 12-decimal column)", value => {
+        expect(createProcessingCostSchema.safeParse({ ...validCreateInput(), value }).success).toBe(true)
+        expect(updateProcessingCostSchema.safeParse({ ...validCreateInput(), value }).success).toBe(true)
+    })
+    it.each([0.0000000000001, 0.1234567890123])("rejects %p instead of rounding it", value => {
+        const result = createProcessingCostSchema.safeParse({ ...validCreateInput(), value })
+        expect(result.success).toBe(false)
+        expect(result.error?.issues[0]).toMatchObject({ code: "not_multiple_of", path: ["value"] })
+    })
+})

@@ -1,3 +1,4 @@
+import { catalogIdParamSchema } from "../../../shared/schemas/catalogId.schema"
 import { Router } from "express"
 import multer from "multer"
 import { productController } from "../controllers/product.controller"
@@ -7,6 +8,7 @@ import { validate } from "../../../shared/middlewares/validate"
 import { authenticate } from "../../../shared/middlewares/authenticate"
 import { authorize } from "../../../shared/middlewares/authorize"
 import { createProductSchema, updateProductSchema, updateProductStatusSchema, productIdParamSchema, productQuerySchema, productDetailsIdParamSchema } from "../schemas/product.schema"
+import { duplicateProductSchema } from "../schemas/productDuplication.schema"
 
 const productRouter = Router()
 
@@ -30,8 +32,11 @@ productRouter.get("/:id", authorize("products:view"), validate(productIdParamSch
 productRouter.get("/:id/details", authorize("products:view"),
     validate(productDetailsIdParamSchema, "params"), showFixedProductDetails)
 productRouter.post("/", authorize("products:create"), validate(createProductSchema), productController.store)
+productRouter.post("/:id/duplicate", authorize("products:create"), validate(productDetailsIdParamSchema, "params"), validate(duplicateProductSchema), productController.duplicate)
 productRouter.put("/:id", authorize("products:edit"), validate(productIdParamSchema, "params"), validate(updateProductSchema), productController.update)
 productRouter.patch("/:id/status", authorize("products:edit"), validate(productIdParamSchema, "params"), validate(updateProductStatusSchema), productController.updateStatus)
 productRouter.delete("/:id", authorize("products:delete"), validate(productIdParamSchema, "params"), productController.destroy)
+
+productRouter.delete("/:id/permanent", authorize("products:delete"), validate(catalogIdParamSchema, "params"), productController.permanentlyDelete)
 
 export default productRouter

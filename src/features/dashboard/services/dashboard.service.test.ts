@@ -32,6 +32,10 @@ jest.mock("../../customQuote/models/CustomQuote.model", () => ({
     default: { findAll: jest.fn(), findOne: jest.fn(), count: jest.fn() }
 }))
 
+// Precios finales aprobados por gerencia. Por defecto cada cotización de prueba se aprueba a su propio costo
+// (ganancia 0), así las pruebas de agrupación siguen midiendo lo mismo; las de "pendiente" lo sobrescriben.
+jest.mock("../../quoteReview/services/approvedQuoteProfits", () => ({ approvedQuoteProfits: jest.fn() }))
+import { approvedQuoteProfits } from "../../quoteReview/services/approvedQuoteProfits"
 import Quote from "../../quote/models/Quote.model"
 import Product from "../../product/models/Product.model"
 import RawMaterial from "../../rawMaterial/models/RawMaterial.model"
@@ -57,8 +61,10 @@ interface StubQuoteInput {
     breakdown?: { rawMaterials: { rawMaterialId: number; displayName: string; lineTotal: number }[] }
 }
 
+let nextQuoteId = 1
 function stubQuote(overrides: Partial<StubQuoteInput> = {}) {
-    const data: StubQuoteInput = {
+    const data: StubQuoteInput & { id: number } = {
+        id: nextQuoteId++,
         salespersonId: 1,
         totalCost: 100,
         requestedPallets: 1,
@@ -81,6 +87,10 @@ function stubQuote(overrides: Partial<StubQuoteInput> = {}) {
 describe("dashboardService.getSummary", () => {
     beforeEach(() => {
         mockQuoteFindAll.mockReset()
+        ;(approvedQuoteProfits as jest.Mock).mockReset().mockImplementation(async () => {
+            const quotes = (await mockQuoteFindAll.mock.results.at(-1)?.value) ?? []
+            return new Map(quotes.map((quote: { id: number; totalCost: number }) => [quote.id, { finalPrice: Number(quote.totalCost), profitTotal: 0, netPounds: 0, profitPerPound: 0 }]))
+        })
         mockProductFindAll.mockReset().mockResolvedValue([])
         mockRawMaterialFindAll.mockReset().mockResolvedValue([])
     })
@@ -92,7 +102,11 @@ describe("dashboardService.getSummary", () => {
 
         expect(summary.overview).toEqual({
             totalQuotes: 0,
+            approvedQuotes: 0,
+            pendingQuotes: 0,
             totalRevenue: 0,
+            totalCost: 0,
+            totalProfit: 0,
             totalPallets: 0,
             totalUnits: 0,
             uniqueSalespeople: 0,
@@ -114,7 +128,11 @@ describe("dashboardService.getSummary", () => {
 
         expect(summary.overview).toEqual({
             totalQuotes: 2,
+            approvedQuotes: 2,
+            pendingQuotes: 0,
             totalRevenue: 400,
+            totalCost: 400,
+            totalProfit: 0,
             totalPallets: 4,
             totalUnits: 40,
             uniqueSalespeople: 2,
@@ -311,7 +329,7 @@ describe("dashboardService.getSummary", () => {
         expect(summary.overview).toMatchObject({ totalQuotes: 3, totalRevenue: 450, uniqueSalespeople: 1 })
         expect(summary.topProducts[0]).toMatchObject({ quoteCount: 3, totalRevenue: 450 })
         expect(summary.topSalespeople).toEqual([
-            { salespersonId: null, userId: 1, isAdmin: true, name: "Ana Admin", companyName: null, email: null, quoteCount: 2, totalPallets: 3, totalRevenue: 400 },
+            { salespersonId: null, userId: 1, isAdmin: true, name: "Ana Admin", companyName: null, email: null, quoteCount: 2, totalPallets: 3, totalRevenue: 400, totalCost: 400 },
             expect.objectContaining({ salespersonId: 1, userId: null, isAdmin: false, totalRevenue: 50 }),
         ])
     })
@@ -390,8 +408,8 @@ describe("dashboardService.getSummary", () => {
 
         expect(summary.trendGranularity).toBe("day")
         expect(summary.trend).toEqual([
-            { bucketStart: "2026-01-10", count: 2, revenue: 150 },
-            { bucketStart: "2026-01-11", count: 1, revenue: 25 }
+            { bucketStart: "2026-01-10", count: 2, revenue: 150, cost: 150 },
+            { bucketStart: "2026-01-11", count: 1, revenue: 25, cost: 25 }
         ])
     })
 
@@ -413,7 +431,7 @@ describe("dashboardService.getSummary", () => {
 
         const summary = await dashboardService.getSummary("2026-01-10", "2026-01-10")
 
-        expect(summary.trend).toEqual([{ bucketStart: "2026-01-10", count: 2, revenue: 150 }])
+        expect(summary.trend).toEqual([{ bucketStart: "2026-01-10", count: 2, revenue: 150, cost: 150 }])
     })
 
     it("la tendencia semanal usa el lunes local como inicio del bucket", async () => {
@@ -428,8 +446,8 @@ describe("dashboardService.getSummary", () => {
 
         expect(summary.trendGranularity).toBe("week")
         expect(summary.trend).toEqual([
-            { bucketStart: "2026-01-05", count: 1, revenue: 10 },
-            { bucketStart: "2026-01-12", count: 1, revenue: 20 }
+            { bucketStart: "2026-01-05", count: 1, revenue: 10, cost: 10 },
+            { bucketStart: "2026-01-12", count: 1, revenue: 20, cost: 20 }
         ])
     })
 
@@ -539,5 +557,42 @@ describe("dashboardService.getSummary", () => {
             expect(CustomQuote.count).not.toHaveBeenCalled()
             expect(summary.overview.totalQuotes).toBe(1)
         })
+    })
+})
+
+
+// Decisión del dueño (2026-11-30): el valor principal es el PRECIO FINAL aprobado; el costo y la ganancia van aparte
+// y una cotización sin aprobar suma costo, pero no precio.
+describe("dashboard values: approved final price, cost and profit", () => {
+    beforeEach(() => {
+        mockQuoteFindAll.mockReset()
+        mockProductFindAll.mockReset().mockResolvedValue([])
+        mockRawMaterialFindAll.mockReset().mockResolvedValue([])
+    })
+
+    it("uses the approved final price (1735.02), not the internal cost (1234.5678); pending quotes add cost only", async () => {
+        const approvedQuote = stubQuote({ totalCost: 1234.5678 })
+        const pendingQuote = stubQuote({ totalCost: 100, salespersonId: 2, quotingSalesperson: { id: 2, name: "Dos", companyName: null, email: "dos@legumex.com" } })
+        mockQuoteFindAll.mockResolvedValue([approvedQuote, pendingQuote])
+        ;(approvedQuoteProfits as jest.Mock).mockReset().mockResolvedValue(new Map([[approvedQuote.id, { finalPrice: 1735.02, profitTotal: 500.4522, netPounds: 2001.798974, profitPerPound: 0.25 }]]))
+
+        const summary = await dashboardService.getSummary()
+
+        expect(summary.overview).toMatchObject({ totalQuotes: 2, approvedQuotes: 1, pendingQuotes: 1, totalRevenue: 1735.02, totalCost: 1334.5678, totalProfit: 500.4522, averageQuoteValue: 1735.02 })
+        // 2026-01-10T00:00Z es el 9 de enero en hora de Guatemala.
+        expect(summary.trend).toEqual([{ bucketStart: "2026-01-09", count: 2, revenue: 1735.02, cost: 1334.5678 }])
+        expect(summary.topProducts[0]).toMatchObject({ totalRevenue: 1735.02, totalCost: 1334.5678 })
+        expect(summary.topSalespeople.map(row => [row.salespersonId, row.totalRevenue, row.totalCost])).toEqual([[1, 1735.02, 1234.5678], [2, 0, 100]])
+        expect(approvedQuoteProfits).toHaveBeenCalledWith("fixed")
+    })
+
+    it("with nothing approved the price is zero and the ranking falls back to cost", async () => {
+        mockQuoteFindAll.mockResolvedValue([stubQuote({ totalCost: 50, quotedVariant: { id: 1, parentProduct: { id: 1 } } }), stubQuote({ totalCost: 80, quotedVariant: { id: 2, parentProduct: { id: 2 } } })])
+        ;(approvedQuoteProfits as jest.Mock).mockReset().mockResolvedValue(new Map())
+
+        const summary = await dashboardService.getSummary()
+
+        expect(summary.overview).toMatchObject({ totalRevenue: 0, totalCost: 130, approvedQuotes: 0, pendingQuotes: 2, averageQuoteValue: 0 })
+        expect(summary.topProducts.map(row => row.productId)).toEqual([2, 1])
     })
 })

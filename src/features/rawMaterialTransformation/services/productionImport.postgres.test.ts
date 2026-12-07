@@ -1,0 +1,184 @@
+// Opt-in only (scripts/test-postgres.cjs): carga real del libro Producción en una base propia del clúster aislado.
+jest.mock("../../../config/env", () => {
+    const raw = process.env.TEST_DATABASE_URL
+    if (!raw) return { env: { databaseUrl: "postgres://unused:unused@127.0.0.1:1/unused", nodeEnv: "test" } }
+    const url = new URL(raw)
+    url.pathname += "_prodimport"
+    return { env: { databaseUrl: url.toString(), nodeEnv: "test" } }
+})
+
+import ExcelJS from "exceljs"
+import { ownedPostgresEnabled, verifyOwnedPostgres } from "../../../shared/test-utils/ownedPostgres"
+import sequelize from "../../../database/connection"
+import { createDatabaseSchema } from "../../../database/schemaCreation"
+import { AppError, BulkImportError } from "../../../shared/errors/AppError"
+import { loadWorkbookFromBuffer, writeWorkbookToBuffer } from "../../../shared/utils/excelImport.util"
+import User from "../../accessControl/user/models/User.model"
+import RawMaterial from "../../rawMaterial/models/RawMaterial.model"
+import { rawMaterialService } from "../../rawMaterial/services/rawMaterial.service"
+import RawMaterialTransformation from "../models/RawMaterialTransformation.model"
+import TransformationConfiguration from "../models/TransformationConfiguration.model"
+import TransformationLineCapacity from "../models/TransformationLineCapacity.model"
+import UnprocessedRawMaterial from "../models/UnprocessedRawMaterial.model"
+import { PRODUCTION_SHEETS } from "../constants/productionImport.constant"
+import type { SaveLaborTemplateInput } from "../schemas/laborTemplate.schema"
+import { laborTemplateService } from "./laborTemplate.service"
+import { getLaborReference } from "./laborTemplateReference"
+import { productionImportService as service } from "./productionImport.service"
+import { buildProductionImportTemplate } from "./productionImportTemplate"
+import { productionRouteOutputService } from "./productionRouteOutput.service"
+import { transformationConfigurationService as configurations } from "./transformationConfiguration.service"
+
+interface TestClient { connect(): Promise<void>; end(): Promise<void>; query(sql: string): Promise<{ rows: Record<string, unknown>[] }> }
+const { Client } = require("pg") as { Client: new (options: { connectionString: string }) => TestClient }
+const reference = getLaborReference()
+const templateInput = (code: string): SaveLaborTemplateInput => ({ ...reference.settings, calendarMode: "excel_reference", code, displayName: `Cuadrilla ${code}`, lineCode: "1LNDTA",
+    positions: structuredClone(reference.example.positions), isActive: true, effectiveFrom: "2024-01-01", changeReason: "Synthetic", expectedVersion: 0 })
+const integration = ownedPostgresEnabled() ? describe : describe.skip
+
+// Libro de ejemplo: un origen, dos rendimientos y una ruta Recepción → Recorte con flete y un empaque.
+async function workbook(overrides: { sourceCost?: number; templateCode?: string } = {}) {
+    const book = await loadWorkbookFromBuffer(await buildProductionImportTemplate({ templates: [], sources: [], hasRate: true }), { requireStyles: true })
+    const add = (sheet: string, rows: unknown[][]) => { for (const row of rows) book.getWorksheet(sheet)!.addRow(row) }
+    const template = overrides.templateCode ?? "T-REC"
+    add(PRODUCTION_SHEETS.sources, [["PINA-MD2", "Piña MD2", "Fruta", overrides.sourceCost ?? 0.12, 45]])
+    add(PRODUCTION_SHEETS.capacities, [["PINA-MD2", template, "Recepción", "Materia prima", 20000], ["PINA-MD2", "T-RECORTE", "Recorte", "Materia prima", 1800]])
+    add(PRODUCTION_SHEETS.routes, [
+        ["PINA-REC", "Piña recortada", "Trimmed pineapple", "", "PINA-MD2", "Recortado", "Recepción", template, null],
+        ["PINA-REC", "", "", "", "", "", "Recorte", "T-RECORTE", null],
+    ])
+    add(PRODUCTION_SHEETS.costs, [["PINA-REC", 0.01, 10000, "Empaques", "Bolsa", "Por libra procesada", 0.005, null]])
+    return writeWorkbookToBuffer(book as ExcelJS.Workbook)
+}
+
+integration("production workbook import — owned PostgreSQL", () => {
+    let owner: TestClient | undefined
+    let database: TestClient | undefined
+    let databaseName = ""
+    let created = false
+    let userId = 0
+    const counts = async () => [await UnprocessedRawMaterial.count(), await TransformationLineCapacity.count(), await TransformationConfiguration.count(), await RawMaterialTransformation.count(), await RawMaterial.count()]
+
+    beforeAll(async () => {
+        owner = new Client({ connectionString: process.env.TEST_DATABASE_URL! })
+        await owner.connect()
+        await verifyOwnedPostgres(owner)
+        databaseName = `${new URL(process.env.TEST_DATABASE_URL!).pathname.slice(1)}_prodimport`
+        if (!/^legumex_test_[a-f0-9]{32}_prodimport$/.test(databaseName)) throw Error("Unexpected production import test database")
+        await owner.query(`CREATE DATABASE "${databaseName}"`)
+        created = true
+        const url = new URL(process.env.TEST_DATABASE_URL!)
+        url.pathname = `/${databaseName}`
+        database = new Client({ connectionString: url.toString() })
+        await database.connect()
+        await sequelize.transaction(transaction => createDatabaseSchema(sequelize, transaction))
+        userId = (await User.create({ name: "Synthetic import author", username: "production-import-test", password: "not-a-login-account" })).id as number
+    }, 60000)
+
+    beforeEach(async () => {
+        await database!.query('TRUNCATE "transformationLineCapacities", "transformationConfigurationRevisions", "transformationConfigurations", "transformationExchangeRates", "rawMaterialTransformationCosts", "rawMaterialTransformations", "unprocessedRawMaterials", "rawMaterialTranslations", "rawMaterials" RESTART IDENTITY CASCADE')
+        await database!.query('TRUNCATE "repackingCapacities", "laborTemplateRevisions", "laborTemplatePositions", "laborTemplates", "laborTemplateLines" RESTART IDENTITY CASCADE')
+        await laborTemplateService.save(undefined, templateInput("T-REC"), userId)
+        await laborTemplateService.save(undefined, templateInput("T-RECORTE"), userId)
+        await configurations.saveRate({ gtqPerUsd: 8, source: "Synthetic rate", rateDate: "2020-01-01", expectedVersion: 0 }, userId)
+    })
+
+    afterAll(async () => {
+        await sequelize.close()
+        if (database) await database.end()
+        if (created) await owner!.query(`DROP DATABASE "${databaseName}"`)
+        if (owner) await owner.end()
+    }, 30000)
+
+    test("preview computes the cost per pound without saving; confirm saves exactly that cost through the route services", async () => {
+        const file = await workbook()
+        const preview = await service.plan(file, userId)
+        expect(preview.issues).toEqual([])
+        expect(preview.sources.map(row => row.status)).toEqual(["created"])
+        expect(preview.capacities.map(row => row.status)).toEqual(["created", "created"])
+        expect(preview.routes).toHaveLength(1)
+        expect(preview.routes[0].costPerPound).toBeGreaterThan(0.12 / 0.45)
+        expect(await counts()).toEqual([0, 0, 0, 0, 0])
+
+        const result = await service.confirm(file, preview.previewHash, userId)
+        expect(result).toMatchObject({ sourcesCreated: 1, capacitiesCreated: 2, routes: 1, linked: 0, errors: 0 })
+        expect(await counts()).toEqual([1, 2, 1, 1, 1])
+        const processed = (await RawMaterial.findOne({ where: { code: "PINA-REC" } }))!
+        expect(Number(processed.costPerUnit)).toBe(preview.routes[0].costPerPound)
+        expect(processed.ingredientType).toBe("fruit")
+        const route = (await TransformationConfiguration.findOne())!
+        expect([route.displayName, route.sourceCode, route.targetCode, route.targetState]).toEqual(["Piña recortada", "PINA-MD2", "PINA-REC", "trimmed"])
+
+        // Mismo resultado que la pantalla "Guardar ruta y actualizar costo" con esos datos.
+        const screen = await productionRouteOutputService.preview(route.id as number, {
+            route: { displayName: route.displayName, sourceCode: route.sourceCode, sourceName: route.sourceName, targetCode: route.targetCode, targetName: route.targetName,
+                targetState: "trimmed", isActive: true, expectedVersion: route.revision, stages: route.stages as never },
+            output: { processedName: "Piña recortada", processedNameEn: "Trimmed pineapple", inputQuantityPounds: 10000, freightPerPound: 0.01,
+                costs: [{ category: "packaging", conceptName: "Bolsa", costBasis: "per_processed_pound", amount: 0.005 }], expectedTransformationRevision: 1 },
+        }, userId) as { calculation: { processedCostUsd: number } }
+        expect(screen.calculation.processedCostUsd).toBe(preview.routes[0].costPerPound)
+    })
+
+    test("the downloadable workbook lists the active templates and existing sources", async () => {
+        const file = await workbook()
+        await service.confirm(file, (await service.plan(file, userId)).previewHash, userId)
+        const book = await loadWorkbookFromBuffer(await service.template())
+        const catalog = book.getWorksheet(PRODUCTION_SHEETS.catalog)!
+        expect([catalog.getCell("A2").text, catalog.getCell("A3").text, catalog.getCell("G2").text]).toEqual(["T-REC", "T-RECORTE", "PINA-MD2"])
+    })
+
+    test("loading the same workbook again skips identical rows and rejects the existing route without changing anything", async () => {
+        const file = await workbook()
+        await service.confirm(file, (await service.plan(file, userId)).previewHash, userId)
+        const again = await service.plan(file, userId)
+        expect(again.sources.map(row => row.status)).toEqual(["existing"])
+        expect(again.capacities.map(row => row.status)).toEqual(["existing", "existing"])
+        expect(again.issues.map(issue => issue.key)).toEqual(["errors.production_import_routeExists"])
+        await expect(service.confirm(file, again.previewHash, userId)).rejects.toBeInstanceOf(BulkImportError)
+        expect(await counts()).toEqual([1, 2, 1, 1, 1])
+    })
+
+    test("a changed source and an unknown template are reported on their rows; all or nothing", async () => {
+        const original = await workbook()
+        await service.confirm(original, (await service.plan(original, userId)).previewHash, userId)
+        await database!.query('TRUNCATE "transformationConfigurationRevisions", "transformationConfigurations", "rawMaterialTransformationCosts", "rawMaterialTransformations", "rawMaterialTranslations", "rawMaterials" RESTART IDENTITY CASCADE')
+        const file = await workbook({ sourceCost: 0.5, templateCode: "NO-EXISTE" })
+        const preview = await service.plan(file, userId)
+        expect(preview.issues.map(issue => [issue.sheet, issue.row, issue.key])).toEqual([[PRODUCTION_SHEETS.sources, 2, "errors.production_import_sourceExists"]])
+        // El origen que falló no repite su error en rendimientos y rutas.
+        expect(preview.capacities).toEqual([])
+        expect(preview.routes).toEqual([])
+        const fresh = await workbook({ templateCode: "NO-EXISTE" })
+        await database!.query('TRUNCATE "transformationLineCapacities", "unprocessedRawMaterials" RESTART IDENTITY CASCADE')
+        const unknown = await service.plan(fresh, userId)
+        expect(unknown.issues.map(issue => [issue.sheet, issue.row, issue.key])).toEqual([
+            [PRODUCTION_SHEETS.capacities, 2, "errors.production_import_templateNotFound"],
+            [PRODUCTION_SHEETS.routes, 2, "errors.production_import_templateNotFound"],
+        ])
+        await expect(service.confirm(fresh, unknown.previewHash, userId)).rejects.toBeInstanceOf(BulkImportError)
+        expect(await UnprocessedRawMaterial.count()).toBe(0)
+    })
+
+    test("a catalog change after the preview (exchange rate) changes the cost and the confirmation asks to validate again", async () => {
+        const file = await workbook()
+        const preview = await service.plan(file, userId)
+        await configurations.saveRate({ gtqPerUsd: 7.5, source: "Synthetic change", rateDate: "2020-01-02", expectedVersion: 1, confirmLargeChange: true }, userId)
+        const error = await service.confirm(file, preview.previewHash, userId).catch(caught => caught)
+        expect(error).toBeInstanceOf(AppError)
+        expect([error.statusCode, error.key]).toEqual([409, "errors.production_import_changed"])
+        expect(await counts()).toEqual([0, 0, 0, 0, 0])
+    })
+
+    test("an output that already exists in the raw material catalog without a transformation is linked", async () => {
+        const file = await workbook()
+        const preview = await service.plan(file, userId)
+        expect(preview.routes[0].linked).toBe(false)
+        await rawMaterialService.createRawMaterial({ code: "PINA-REC", displayName: "PIÑA RECORTADA MANUAL", ingredientType: "fruit", costPerUnit: 1 })
+        const linked = await service.plan(file, userId)
+        expect(linked.routes[0].linked).toBe(true)
+        expect(linked.issues).toEqual([])
+        await service.confirm(file, linked.previewHash, userId)
+        expect(await RawMaterial.count()).toBe(1)
+        expect(Number((await RawMaterial.findOne({ where: { code: "PINA-REC" } }))!.costPerUnit)).toBe(linked.routes[0].costPerPound)
+    })
+})

@@ -77,19 +77,25 @@ async function recalculate(row: TransformationLineCapacity, previous: { capacity
 // Bloqueos en el mismo orden que el resto: transformaciones (2) y después parámetros (4).
 async function create(input: CreateLineCapacityInput, userId: number) {
     return sequelize.transaction(async transaction => {
-        await acquireTransformationWriteLock(transaction)
-        await lockOperationSettings(transaction)
-        const source = await UnprocessedRawMaterial.findByPk(input.unprocessedRawMaterialId, { transaction })
-        if (!source) throw new AppError(422, "errors.transformation_source_not_found", { code: String(input.unprocessedRawMaterialId) })
-        const template = await LaborTemplate.findByPk(input.templateId, { include: [{ model: LaborTemplateLine, as: "line" }], transaction })
-        if (!template?.isActive || !template.line?.isActive) throw new AppError(422, "errors.transformation_template_unavailable")
-        const duplicate = await TransformationLineCapacity.findOne({ where: { unprocessedRawMaterialId: source.id, templateId: template.id, stage: input.stage }, attributes: ["id"], transaction })
-        if (duplicate) throw new AppError(409, "errors.transformation_line_capacity_exists", { template: template.code, source: source.code })
-        const row = await TransformationLineCapacity.create({ ...input, revision: 1, updatedByUserId: userId }, { transaction })
-        // Transformaciones guardadas antes del catálogo con esta plantilla y etapa adoptan este rendimiento.
-        const recalculatedTransformations = input.isActive ? await recalculate(row, { capacity: null, inputState: null }, userId, transaction) : 0
-        return { ...await get(row.id as number, transaction), recalculatedTransformations }
+        const { id, recalculatedTransformations } = await createInTransaction(input, userId, transaction)
+        return { ...await get(id, transaction), recalculatedTransformations }
     })
+}
+
+// Núcleo de crear dentro de una transacción ya abierta (también lo usa la carga masiva de Producción).
+export async function createInTransaction(input: CreateLineCapacityInput, userId: number, transaction: Transaction) {
+    await acquireTransformationWriteLock(transaction)
+    await lockOperationSettings(transaction)
+    const source = await UnprocessedRawMaterial.findByPk(input.unprocessedRawMaterialId, { transaction })
+    if (!source) throw new AppError(422, "errors.transformation_source_not_found", { code: String(input.unprocessedRawMaterialId) })
+    const template = await LaborTemplate.findByPk(input.templateId, { include: [{ model: LaborTemplateLine, as: "line" }], transaction })
+    if (!template?.isActive || !template.line?.isActive) throw new AppError(422, "errors.transformation_template_unavailable")
+    const duplicate = await TransformationLineCapacity.findOne({ where: { unprocessedRawMaterialId: source.id, templateId: template.id, stage: input.stage }, attributes: ["id"], transaction })
+    if (duplicate) throw new AppError(409, "errors.transformation_line_capacity_exists", { template: template.code, source: source.code })
+    const row = await TransformationLineCapacity.create({ ...input, revision: 1, updatedByUserId: userId }, { transaction })
+    // Transformaciones guardadas antes del catálogo con esta plantilla y etapa adoptan este rendimiento.
+    const recalculatedTransformations = input.isActive ? await recalculate(row, { capacity: null, inputState: null }, userId, transaction) : 0
+    return { id: row.id as number, recalculatedTransformations }
 }
 
 async function update(id: number, input: UpdateLineCapacityInput, userId: number) {

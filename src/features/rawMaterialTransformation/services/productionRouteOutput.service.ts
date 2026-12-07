@@ -107,23 +107,27 @@ async function saveRoute(id: number | undefined, body: ProductionRouteOutputInpu
     return saveConfigurationInTransaction(id, body.route, userId, transaction)
 }
 
+// Núcleo de "Guardar ruta y actualizar costo" dentro de una transacción ya abierta (también lo usa la carga
+// masiva de Producción, que crea cada ruta con su transformación por este mismo camino).
+export async function saveRouteOutputInTransaction(id: number | undefined, values: ProductionRouteOutputInput, userId: number, transaction: Transaction) {
+    const body = productionRouteOutputSchema.parse(values)
+    const previousRouteRevision = id ? (await TransformationConfiguration.findByPk(id, { transaction }))?.revision : undefined
+    const route = await saveRoute(id, body, userId, transaction)
+    const { input, existing, processed, previousCatalogCostPerPound } = await transformationInput(route, body.output, transaction)
+    const reason = `Actualizada desde la ruta ${route.displayName}`
+    if (existing && processed) {
+        if ((existing.revision ?? 0) !== input.expectedRevision) throw new AppError(409, "errors.raw_material_transformation_version_conflict")
+        const unchanged = await transformationUnchanged(existing, processed, input, await calculateTransformationInTransaction(input, transaction), transaction)
+        if (!unchanged) await updateTransformationInTransaction(existing.id, input, userId, transaction, reason)
+        return { route, transformationId: existing.id, previousCatalogCostPerPound,
+            unchanged: unchanged && route.revision === previousRouteRevision }
+    }
+    return { route, transformationId: await createTransformationInTransaction(input, userId, transaction, reason), previousCatalogCostPerPound, unchanged: false }
+}
+
 // Guarda la ruta y crea o actualiza su MP procesada en UNA transacción: si algo falla, no queda nada a medias.
 async function save(id: number | undefined, values: ProductionRouteOutputInput, userId: number) {
-    const body = productionRouteOutputSchema.parse(values)
-    const result = await sequelize.transaction(async transaction => {
-        const previousRouteRevision = id ? (await TransformationConfiguration.findByPk(id, { transaction }))?.revision : undefined
-        const route = await saveRoute(id, body, userId, transaction)
-        const { input, existing, processed, previousCatalogCostPerPound } = await transformationInput(route, body.output, transaction)
-        const reason = `Actualizada desde la ruta ${route.displayName}`
-        if (existing && processed) {
-            if ((existing.revision ?? 0) !== input.expectedRevision) throw new AppError(409, "errors.raw_material_transformation_version_conflict")
-            const unchanged = await transformationUnchanged(existing, processed, input, await calculateTransformationInTransaction(input, transaction), transaction)
-            if (!unchanged) await updateTransformationInTransaction(existing.id, input, userId, transaction, reason)
-            return { route, transformationId: existing.id, previousCatalogCostPerPound,
-                unchanged: unchanged && route.revision === previousRouteRevision }
-        }
-        return { route, transformationId: await createTransformationInTransaction(input, userId, transaction, reason), previousCatalogCostPerPound, unchanged: false }
-    })
+    const result = await sequelize.transaction(transaction => saveRouteOutputInTransaction(id, values, userId, transaction))
     return { route: result.route, transformation: await rawMaterialTransformationService.getTransformationById(result.transformationId),
         previousCatalogCostPerPound: result.previousCatalogCostPerPound, unchanged: result.unchanged }
 }

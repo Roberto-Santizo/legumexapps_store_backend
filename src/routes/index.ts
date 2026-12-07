@@ -17,6 +17,7 @@ import laborTemplateRouter from "../features/rawMaterialTransformation/routes/la
 import transformationConfigurationRouter from "../features/rawMaterialTransformation/routes/transformationConfiguration.routes"
 import unprocessedRawMaterialRouter from "../features/rawMaterialTransformation/routes/unprocessedRawMaterial.routes"
 import lineCapacityRouter from "../features/rawMaterialTransformation/routes/lineCapacity.routes"
+import productionImportRouter from "../features/rawMaterialTransformation/routes/productionImport.routes"
 import repackingCapacityRouter from "../features/rawMaterialTransformation/routes/repackingCapacity.routes"
 import ingredientRouter from "../features/ingredient/routes/ingredient.routes"
 import destinationRouter from "../features/destination/routes/destination.routes"
@@ -91,6 +92,8 @@ appRouter.use("/labor-templates", laborTemplateRouter)
 appRouter.use("/transformation-configurations", transformationConfigurationRouter)
 appRouter.use("/unprocessed-raw-materials", unprocessedRawMaterialRouter)
 appRouter.use("/line-capacities", lineCapacityRouter)
+// Carga masiva del libro Producción (orígenes, rendimientos, rutas y costos de transformación).
+appRouter.use("/production-import", productionImportRouter)
 appRouter.use("/repacking-capacities", repackingCapacityRouter)
 appRouter.use("/ingredients", ingredientRouter)
 appRouter.use("/destinations", destinationRouter)

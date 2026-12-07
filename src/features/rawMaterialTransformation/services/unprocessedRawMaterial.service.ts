@@ -1,5 +1,5 @@
 import { Op, col, fn, literal, where as sqlWhere } from "sequelize"
-import type { WhereOptions } from "sequelize"
+import type { Transaction, WhereOptions } from "sequelize"
 import sequelize from "../../../database/connection"
 import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { keepStoredWhenUnchanged } from "../../../shared/utils/exactNumber.util"
@@ -50,14 +50,16 @@ async function get(id: number) {
 // Comparte el lock de escrituras de transformaciones: crear un origen no compite con nadie, pero
 // así el chequeo de código duplicado y la creación no se intercalan con otro guardado.
 async function create(input: CreateUnprocessedRawMaterialInput) {
-    const id = await sequelize.transaction(async transaction => {
-        await acquireTransformationWriteLock(transaction)
-        const duplicate = await UnprocessedRawMaterial.findOne({ where: sqlWhere(fn("lower", col("code")), input.code.toLowerCase()), attributes: ["id"], transaction })
-        if (duplicate) throw new AppError(409, "errors.unprocessed_raw_material_code_exists", { code: input.code })
-        const row = await UnprocessedRawMaterial.create({ ...input }, { transaction })
-        return row.id as number
-    })
-    return get(id)
+    return get(await sequelize.transaction(transaction => createInTransaction(input, transaction)))
+}
+
+// Núcleo de crear dentro de una transacción ya abierta (también lo usa la carga masiva de Producción).
+export async function createInTransaction(input: CreateUnprocessedRawMaterialInput, transaction: Transaction) {
+    await acquireTransformationWriteLock(transaction)
+    const duplicate = await UnprocessedRawMaterial.findOne({ where: sqlWhere(fn("lower", col("code")), input.code.toLowerCase()), attributes: ["id"], transaction })
+    if (duplicate) throw new AppError(409, "errors.unprocessed_raw_material_code_exists", { code: input.code })
+    const row = await UnprocessedRawMaterial.create({ ...input }, { transaction })
+    return row.id as number
 }
 
 // El costo y la recuperación del origen son los de todas sus transformaciones: cambiar cualquiera

@@ -21,6 +21,7 @@ const suites = [
     "src/features/salesperson/services/representativeClient.postgres.test.ts",
     "src/features/rawMaterialTransformation/services/rawMaterialTransformation.postgres.test.ts",
     "src/features/rawMaterialTransformation/services/laborTemplate.postgres.test.ts",
+    "src/features/rawMaterialTransformation/services/productionImport.postgres.test.ts",
 ]
 
 function contained(candidate, root) {

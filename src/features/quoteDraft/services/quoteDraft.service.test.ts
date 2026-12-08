@@ -182,7 +182,7 @@ describe("quoteDraftService.listDrafts", () => {
 
         const args = mockFindAll.mock.calls[0][0]
         expect(args.where).toEqual({ status: "in_progress" })
-        expect(args.order).toEqual([["updatedAt", "DESC"]])
+        expect(args.order).toEqual([["createdAt", "DESC"], ["id", "DESC"]])
         expect(args.include[0]).toEqual(expect.objectContaining({ as: "draftingSalesperson" }))
     })
 

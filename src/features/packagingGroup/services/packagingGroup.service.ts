@@ -1,3 +1,4 @@
+import { NEWEST_FIRST } from "../../../shared/utils/pagination.util"
 import { Op, type Transaction } from "sequelize"
 import PackagingGroup from "../models/PackagingGroup.model"
 import ProductVariantPalletMaterial from "../../product/models/ProductVariantPalletMaterial.model"
@@ -59,6 +60,6 @@ export async function resolveUnitMaterialGroup(
 }
 
 export const packagingGroupService = {
-    list: () => PackagingGroup.findAll({ order: [["isActive", "DESC"], ["displayName", "ASC"], ["id", "ASC"]] }),
+    list: () => PackagingGroup.findAll({ order: NEWEST_FIRST }),
     get, create, update, status,
 }

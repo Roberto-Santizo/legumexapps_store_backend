@@ -4,7 +4,7 @@ import SubCategoryTranslation from "../models/SubCategoryTranslation.model"
 import { NotFoundError } from "../../../shared/errors/AppError"
 import { CreateSubCategoryInput, UpdateSubCategoryInput, SubCategoryTranslationInput } from "../schemas/subCategory.schema"
 import { generateUniqueSlug } from "../../../shared/utils/slug.util"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 import { resolveCatalogImage } from "../../../shared/utils/catalogImage.util"
 import { assertSubCategoryImage } from "./subCategoryImage.validation"
 
@@ -13,7 +13,7 @@ async function listSubCategories(pagination?: PaginationParams, search?: string)
     const where: WhereOptions = search ? { displayName: { [Op.iLike]: `%${search}%` } } : {}
     return paginate(
         SubCategory,
-        { where, order: [["isActive", "DESC"], ["displayName", "ASC"]], include: [{ model: SubCategoryTranslation, as: "translations" }] },
+        { where, order: NEWEST_FIRST, include: [{ model: SubCategoryTranslation, as: "translations" }] },
         pagination
     )
 }

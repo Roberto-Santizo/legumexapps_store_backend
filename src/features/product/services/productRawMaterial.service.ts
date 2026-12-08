@@ -1,3 +1,4 @@
+import { NEWEST_FIRST } from "../../../shared/utils/pagination.util"
 import ProductRawMaterial from "../models/ProductRawMaterial.model"
 import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { CreateProductRawMaterialInput, UpdateProductRawMaterialInput } from "../schemas/productRawMaterial.schema"
@@ -7,7 +8,7 @@ import { CreateProductRawMaterialInput, UpdateProductRawMaterialInput } from "..
 const RECIPE_PERCENTAGE_TOLERANCE = 0.5
 
 async function listProductRawMaterials(): Promise<ProductRawMaterial[]> {
-    return ProductRawMaterial.findAll({ where: { isActive: true }, order: [["displayOrder", "DESC"]] })
+    return ProductRawMaterial.findAll({ where: { isActive: true }, order: NEWEST_FIRST })
 }
 
 async function getProductRawMaterialById(id: number): Promise<ProductRawMaterial> {

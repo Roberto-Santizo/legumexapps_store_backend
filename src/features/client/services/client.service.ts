@@ -3,13 +3,13 @@ import { Op, WhereOptions } from "sequelize"
 import Client from "../models/Client.model"
 import { NotFoundError } from "../../../shared/errors/AppError"
 import { CreateClientInput, UpdateClientInput } from "../schemas/client.schema"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 
 async function listClients(pagination?: PaginationParams, search?: string): Promise<PaginatedResult<Client>> {
     const where: WhereOptions = search
         ? { [Op.or]: [{ name: { [Op.iLike]: `%${search}%` } }] }
         : {}
-    return paginate(Client, { where, order: [["isActive", "DESC"], ["name", "DESC"]] }, pagination)
+    return paginate(Client, { where, order: NEWEST_FIRST }, pagination)
 }
 
 async function getClientById(id: number): Promise<Client> {

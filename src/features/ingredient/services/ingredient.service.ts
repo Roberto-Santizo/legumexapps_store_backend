@@ -8,7 +8,7 @@ import { unitService } from "../../unit/services/unit.service"
 import { AppError, BulkImportError, NotFoundError, RowIssue } from "../../../shared/errors/AppError"
 import { CreateIngredientInput, UpdateIngredientInput, IngredientTranslationInput, createIngredientSchema } from "../schemas/ingredient.schema"
 import { generateUniqueSlug } from "../../../shared/utils/slug.util"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 import {
     ImportCellValue,
     isImportRowBlank,
@@ -29,7 +29,7 @@ async function listIngredients(pagination?: PaginationParams, search?: string): 
     const where: WhereOptions = { isActive: true, ...(search ? { displayName: { [Op.iLike]: `%${search}%` } } : {}) }
     return paginate(
         Ingredient,
-        { where, order: [["displayName", "DESC"]], include: [{ model: IngredientTranslation, as: "translations" }] },
+        { where, order: NEWEST_FIRST, include: [{ model: IngredientTranslation, as: "translations" }] },
         pagination
     )
 }

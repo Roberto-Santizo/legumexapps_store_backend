@@ -1,3 +1,4 @@
+import { NEWEST_FIRST } from "../../../shared/utils/pagination.util"
 import { Op, type Transaction } from "sequelize"
 import { withMaterialWriteTransaction } from "./materialWriteTransaction"
 import ProductVariantUnitMaterial from "../models/ProductVariantUnitMaterial.model"
@@ -12,7 +13,7 @@ import {
 } from "../schemas/productVariantUnitMaterial.schema"
 
 async function listProductVariantUnitMaterials(): Promise<ProductVariantUnitMaterial[]> {
-    return ProductVariantUnitMaterial.findAll({ where: { isActive: true } })
+    return ProductVariantUnitMaterial.findAll({ where: { isActive: true }, order: NEWEST_FIRST })
 }
 
 async function getProductVariantUnitMaterialById(id: number, transaction?: Transaction): Promise<ProductVariantUnitMaterial> {

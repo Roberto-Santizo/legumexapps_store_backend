@@ -3,7 +3,7 @@ import { Op, WhereOptions } from "sequelize"
 import { CreateUserInput, UpdateUserInput } from "../schemas/user.schema";
 import User from "../models/User.model"
 import { NotFoundError } from "../../../../shared/errors/AppError";
-import { paginate, PaginatedResult, PaginationParams } from "../../../../shared/utils/pagination.util";
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../../shared/utils/pagination.util";
 
 const PASSWORD_SALT_ROUNDS = 10
 
@@ -13,7 +13,7 @@ async function listUsers(pagination?: PaginationParams, search?: string): Promis
         : {}
     return paginate(
         User,
-        { where, order: [["isActive", "DESC"], ["name", "DESC"]], attributes: { exclude: ["password"] } },
+        { where, order: NEWEST_FIRST, attributes: { exclude: ["password"] } },
         pagination
     )
 }

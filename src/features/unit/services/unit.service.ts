@@ -4,11 +4,11 @@ import { AppError, NotFoundError } from "../../../shared/errors/AppError";
 import { CreateUnitInput, UpdateUnitInput } from "../schemas/unit.schema";
 import { generateUniqueSlug } from "../../../shared/utils/slug.util";
 import { getUnitCatalogEntry, UnitCatalogEntry } from "../constants/unitCatalog";
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util";
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util";
 
 async function listUnits(pagination?: PaginationParams, search?: string): Promise<PaginatedResult<Unit>> {
     const where: WhereOptions = { isActive: true, ...(search ? { displayName: { [Op.iLike]: `%${search}%` } } : {}) }
-    return paginate(Unit, { where, order: [["displayName", "DESC"]] }, pagination);
+    return paginate(Unit, { where, order: NEWEST_FIRST }, pagination);
 }
 
 async function getUnitById(id: number): Promise<Unit> {

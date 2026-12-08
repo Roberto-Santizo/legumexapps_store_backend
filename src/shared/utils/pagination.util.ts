@@ -21,6 +21,10 @@ export interface PaginatedResult<T> {
 
 const DEFAULT_LIMIT = 10
 
+// Regla del dueño (2026-12-08): toda tabla muestra primero lo último que se ingresó. El id es
+// autoincremental, así que desempata registros creados en el mismo instante (cargas masivas).
+export const NEWEST_FIRST: Order = [["createdAt", "DESC"], ["id", "DESC"]]
+
 export async function paginate<M extends Model>(
     model: ModelStatic<M>,
     options: { where?: WhereOptions; order?: Order; include?: Includeable | Includeable[]; attributes?: FindAttributeOptions },

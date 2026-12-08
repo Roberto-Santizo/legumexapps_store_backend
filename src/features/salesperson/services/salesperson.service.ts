@@ -3,7 +3,7 @@ import { Op, WhereOptions } from "sequelize"
 import { CreateSalespersonInput, UpdateSalespersonInput } from "../schemas/salesperson.schema"
 import Salesperson from "../models/Salesperson.model"
 import { NotFoundError } from "../../../shared/errors/AppError"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 import { representativeClientService } from "./representativeClient.service"
 
 const PASSWORD_SALT_ROUNDS = 10
@@ -16,7 +16,7 @@ async function listSalespeople(pagination?: PaginationParams, search?: string): 
         : {}
     return paginate(
         Salesperson,
-        { where, order: [["isActive", "DESC"], ["name", "DESC"]], attributes: { exclude: ["password"] } },
+        { where, order: NEWEST_FIRST, attributes: { exclude: ["password"] } },
         pagination
     )
 }

@@ -12,7 +12,7 @@ import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { generateUniqueSlug } from "../../../shared/utils/slug.util"
 import { keepStoredWhenUnchanged } from "../../../shared/utils/exactNumber.util"
 import { toDecimal } from "../../../shared/utils/money.util"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 import Decimal from "decimal.js"
 import { TRANSFORMATION_COST_CATEGORIES, TRANSFORMATION_STORAGE_DECIMALS } from "../constants/rawMaterialTransformation.constant"
 import type { OperationSnapshot } from "../schemas/transformationOperation.schema"
@@ -214,7 +214,7 @@ async function listTransformations(pagination?: PaginationParams, search?: strin
     const result = await paginate(RawMaterialTransformation, {
         where,
         include: [SOURCE_INCLUDE, { model: RawMaterial, as: "processedRawMaterial" }],
-        order: [["updatedAt", "DESC"], ["id", "DESC"]],
+        order: NEWEST_FIRST,
     }, pagination)
     return { ...result, data: result.data.map(toListItem) }
 }

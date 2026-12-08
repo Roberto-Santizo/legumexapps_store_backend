@@ -1,3 +1,4 @@
+import { NEWEST_FIRST } from "../../../shared/utils/pagination.util"
 import Ingredient from "../../ingredient/models/Ingredient.model"
 import { Attributes, CreationAttributes, ModelStatic, Op, Transaction, UniqueConstraintError, WhereOptions, col, fn, where } from "sequelize"
 import { z } from "zod"
@@ -65,7 +66,7 @@ function catalogService<M extends BaseCatalogModel>(options: {
         async list(juiceId?: number) {
             const rows = await model.findAll({
                 where: (options.scopedByJuice && juiceId !== undefined ? { juiceId } : {}) as WhereOptions<Attributes<M>>,
-                order: [["isActive", "DESC"], ["id", "DESC"]],
+                order: NEWEST_FIRST,
             })
             return rows.map(juiceDto)
         },

@@ -62,7 +62,7 @@ export function palletKitOptions(kit: { type: PalletKitType; options: Packaging[
 }
 
 async function getKit() {
-    const rows = await PalletKitMaterial.findAll({ include: [{ model: Packaging, as: "packaging" }], order: [["id", "ASC"]] })
+    const rows = await PalletKitMaterial.findAll({ include: [{ model: Packaging, as: "packaging" }], order: [["id", "DESC"]] })
     const kit = PALLET_KIT_TYPES.map(type => ({ type, materials: rows.map(row => row.packaging).filter(usableKitMaterial).filter(material => material.materialType === type) }))
     const overrides = rows.flatMap(row => (row.palletClientIds ?? []).map(clientId => ({ clientId, packagingId: row.packaging.id })))
     // Nombre del cliente en cada regla: así quien solo puede ver el kit sabe qué tarima usa cada cliente.

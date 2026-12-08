@@ -3,7 +3,7 @@ import { Op, type Transaction } from "sequelize"
 import sequelize from "../../../database/connection"
 import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { businessDayKey } from "../../../shared/utils/businessTime.util"
-import { paginate, type PaginationParams, type PaginatedResult } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, type PaginationParams, type PaginatedResult } from "../../../shared/utils/pagination.util"
 import LaborTemplate from "../models/LaborTemplate.model"
 import LaborTemplateLine from "../models/LaborTemplateLine.model"
 import LaborTemplatePosition from "../models/LaborTemplatePosition.model"
@@ -39,10 +39,11 @@ function lineDto(line: LaborTemplateLine) {
 }
 
 async function listLines(transaction?: Transaction) {
-    const lines = new Map(reference.lines.map(line => [line.code, line]))
+    // Lo último que se ingresó va primero: líneas guardadas (más reciente arriba) y luego las de referencia.
     const owned = await ownedLineCodes(transaction)
-    for (const line of await LaborTemplateLine.findAll({ transaction })) if (!owned.has(line.code)) lines.set(line.code, lineDto(line))
-    return [...lines.values()].sort((a, b) => a.displayName.localeCompare(b.displayName, "es", { numeric: true }) || a.code.localeCompare(b.code))
+    const saved = (await LaborTemplateLine.findAll({ order: NEWEST_FIRST, transaction })).filter(line => !owned.has(line.code)).map(lineDto)
+    const savedCodes = new Set(saved.map(line => line.code))
+    return [...saved, ...reference.lines.filter(line => !savedCodes.has(line.code))]
 }
 
 async function saveLine(lineCode: string, values: SaveLaborLineInput) {
@@ -122,7 +123,7 @@ async function list(pagination: PaginationParams, search?: string): Promise<Pagi
     const result = await paginate(LaborTemplate, {
         where: search ? { [Op.or]: [{ code: { [Op.iLike]: `%${search}%` } }, { displayName: { [Op.iLike]: `%${search}%` } }] } : undefined,
         include: [{ model: LaborTemplateLine, as: "line" }],
-        order: [["isActive", "DESC"], ["displayName", "ASC"], ["id", "ASC"]],
+        order: NEWEST_FIRST,
     }, pagination)
     return { ...result, data: result.data.map(row => ({
         id: row.id as number, code: row.code, displayName: row.displayName, lineCode: row.line.code,

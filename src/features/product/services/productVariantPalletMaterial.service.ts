@@ -1,3 +1,4 @@
+import { NEWEST_FIRST } from "../../../shared/utils/pagination.util"
 import { withMaterialWriteTransaction } from "./materialWriteTransaction"
 import { resolvePalletConsumptionRule } from "../../packaging/services/packagingConsumption.service"
 import ProductVariant from "../models/ProductVariant.model"
@@ -16,7 +17,7 @@ import {
 } from "../schemas/productVariantPalletMaterial.schema"
 
 async function listProductVariantPalletMaterials(): Promise<ProductVariantPalletMaterial[]> {
-    return ProductVariantPalletMaterial.findAll({ where: { isActive: true } })
+    return ProductVariantPalletMaterial.findAll({ where: { isActive: true }, order: NEWEST_FIRST })
 }
 
 async function getProductVariantPalletMaterialById(id: number, transaction?: Transaction): Promise<ProductVariantPalletMaterial> {

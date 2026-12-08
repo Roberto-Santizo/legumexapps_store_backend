@@ -1,3 +1,4 @@
+import { NEWEST_FIRST } from "../../../shared/utils/pagination.util"
 import ProductIngredient from "../models/ProductIngredient.model"
 import Product from "../models/Product.model"
 import Ingredient from "../../ingredient/models/Ingredient.model"
@@ -8,7 +9,7 @@ import { CreateProductIngredientInput, UpdateProductIngredientInput } from "../s
 // regla de 100%: el admin los fija y el cliente nunca los toca. Opcionales: un producto sin filas cotiza $0 acá.
 
 async function listProductIngredients(): Promise<ProductIngredient[]> {
-    return ProductIngredient.findAll({ where: { isActive: true }, order: [["displayOrder", "DESC"]] })
+    return ProductIngredient.findAll({ where: { isActive: true }, order: NEWEST_FIRST })
 }
 
 async function getProductIngredientById(id: number): Promise<ProductIngredient> {

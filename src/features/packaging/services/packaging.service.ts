@@ -13,7 +13,7 @@ import GenericMaterial from "../../genericPackaging/models/GenericPackagingConfi
 import { packagingVolumePricingFields, packagingVolumePricingSchema } from "../schemas/packagingVolumePricing.schema"
 import { AppError, BulkImportError, NotFoundError, RowIssue } from "../../../shared/errors/AppError"
 import { CreatePackagingInput, PackagingImportInput, UpdatePackagingInput, packagingDefaultsSchema, PackagingQuery, importLegacyPackagingSchema } from "../schemas/packaging.schema"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 import {
     ImportCellValue,
     isImportRowBlank,
@@ -46,7 +46,7 @@ async function listPackagings(pagination?: PaginationParams, search?: string, fi
         } : {}),
     }
     // Newest first; id breaks ties between rows created together by a bulk import.
-    return paginate(Packaging, { where, order: [["createdAt", "DESC"], ["id", "DESC"]] }, pagination)
+    return paginate(Packaging, { where, order: NEWEST_FIRST }, pagination)
 }
 
 async function getPackagingById(id: number, transaction?: Transaction, lock = Transaction.LOCK.UPDATE): Promise<Packaging> {

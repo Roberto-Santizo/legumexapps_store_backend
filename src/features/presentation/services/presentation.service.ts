@@ -5,7 +5,7 @@ import ExcelJS from "exceljs"
 import Presentation from "../models/Presentation.model"
 import { AppError, BulkImportError, NotFoundError, RowIssue } from "../../../shared/errors/AppError"
 import { CreatePresentationInput, UpdatePresentationInput, createPresentationSchema } from "../schemas/presentation.schema"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 import {
     ImportCellValue,
     isImportRowBlank,
@@ -24,7 +24,7 @@ import {
 
 async function listPresentations(pagination?: PaginationParams, search?: string): Promise<PaginatedResult<Presentation>> {
     const where: WhereOptions = { isActive: true, ...(search ? { displayLabel: { [Op.iLike]: `%${search}%` } } : {}) }
-    return paginate(Presentation, { where, order: [["displayLabel", "DESC"]] }, pagination)
+    return paginate(Presentation, { where, order: NEWEST_FIRST }, pagination)
 }
 
 async function getPresentationById(id: number): Promise<Presentation> {

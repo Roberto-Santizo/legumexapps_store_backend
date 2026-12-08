@@ -1,4 +1,4 @@
-import { Op, WhereOptions, literal, Transaction } from "sequelize"
+import { Op, WhereOptions, Transaction } from "sequelize"
 import ProcessingCost from "../models/ProcessingCost.model"
 import ProcessingCostRevision, { ProcessingCostSnapshot } from "../models/ProcessingCostRevision.model"
 import User from "../../accessControl/user/models/User.model"
@@ -6,7 +6,7 @@ import ProcessingCostTranslation from "../models/ProcessingCostTranslation.model
 import Decimal from "decimal.js"
 import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { CreateProcessingCostInput, UpdateProcessingCostInput, ProcessingCostTranslationInput } from "../schemas/processingCost.schema"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 
 async function listProcessingCosts(pagination?: PaginationParams, search?: string, includeInactive = false): Promise<PaginatedResult<ProcessingCost>> {
     const pattern = `%${search}%`
@@ -14,13 +14,11 @@ async function listProcessingCosts(pagination?: PaginationParams, search?: strin
         ...(!includeInactive ? { isActive: true } : {}),
         ...(search ? { [Op.or]: [{ displayName: { [Op.iLike]: pattern } }, { code: { [Op.iLike]: pattern } }] } : {}),
     }
-    // Orden de la hoja técnica: Fabricación, Distribución, Ventas, otros; dentro, por código.
-    const typeOrder = literal(`CASE "ProcessingCost"."costType" WHEN 'manufacturing' THEN 1 WHEN 'distribution' THEN 2 WHEN 'sales' THEN 3 ELSE 4 END`)
     return paginate(
         ProcessingCost,
         {
             where,
-            order: [[typeOrder, "ASC"], [literal(`"ProcessingCost"."code" IS NULL`), "ASC"], ["code", "ASC"], ["displayName", "ASC"], ["id", "ASC"]],
+            order: NEWEST_FIRST,
             include: [{ model: ProcessingCostTranslation, as: "translations" }],
         },
         pagination

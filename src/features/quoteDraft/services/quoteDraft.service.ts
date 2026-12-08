@@ -1,3 +1,4 @@
+import { NEWEST_FIRST } from "../../../shared/utils/pagination.util"
 import type { DeliveryTerm } from "../../product/constants/deliveryTerm.constant"
 import { UniqueConstraintError } from "sequelize"
 import QuoteDraft from "../models/QuoteDraft.model"
@@ -129,7 +130,7 @@ async function listDrafts(startDate?: string, endDate?: string, now: Date = new 
         include: [
             { model: Salesperson, as: "draftingSalesperson", attributes: ["id", "name", "companyName", "email"] }
         ],
-        order: [["updatedAt", "DESC"]],
+        order: NEWEST_FIRST,
     })
 
     return drafts

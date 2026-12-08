@@ -121,7 +121,7 @@ describe("juice catalog domain validation", () => {
         expect(Juice.findOne).not.toHaveBeenCalled()
         jest.mocked(Presentation.findAll).mockResolvedValue([existing as never])
         await juicePresentationService.list(1)
-        expect(Presentation.findAll).toHaveBeenCalledWith({ where: { juiceId: 1 }, order: [["isActive", "DESC"], ["id", "DESC"]] })
+        expect(Presentation.findAll).toHaveBeenCalledWith({ where: { juiceId: 1 }, order: [["createdAt", "DESC"], ["id", "DESC"]] })
     })
     test("DTO converts decimal strings, preserves null and nested model rows", () => {
         expect(juiceDto(row({ costPerLiter: "1.2500", imageUrl: null, presentations: [row({ mlPerBottle: "354.000" })] }))).toEqual({ costPerLiter: 1.25, imageUrl: null, presentations: [{ mlPerBottle: 354 }] })

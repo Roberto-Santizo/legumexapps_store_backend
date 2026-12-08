@@ -4,7 +4,7 @@ import sequelize from "../../../database/connection"
 import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { keepStoredWhenUnchanged } from "../../../shared/utils/exactNumber.util"
 import { toDecimal } from "../../../shared/utils/money.util"
-import { paginate, type PaginatedResult, type PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, type PaginatedResult, type PaginationParams } from "../../../shared/utils/pagination.util"
 import UnprocessedRawMaterial from "../models/UnprocessedRawMaterial.model"
 import RawMaterial from "../../rawMaterial/models/RawMaterial.model"
 import type { CreateUnprocessedRawMaterialInput, UpdateUnprocessedRawMaterialInput } from "../schemas/unprocessedRawMaterial.schema"
@@ -37,7 +37,7 @@ async function list(pagination: PaginationParams, search?: string): Promise<Pagi
     const where: WhereOptions | undefined = pattern
         ? { [Op.or]: [{ code: { [Op.iLike]: pattern } }, { displayName: { [Op.iLike]: pattern } }] }
         : undefined
-    const result = await paginate(UnprocessedRawMaterial, { where, attributes: ATTRIBUTES, order: [["code", "ASC"], ["id", "ASC"]] }, pagination)
+    const result = await paginate(UnprocessedRawMaterial, { where, attributes: ATTRIBUTES, order: NEWEST_FIRST }, pagination)
     return { ...result, data: result.data.map(dto) }
 }
 

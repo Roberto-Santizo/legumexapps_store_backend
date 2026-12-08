@@ -6,7 +6,7 @@ import { NotFoundError } from "../../../shared/errors/AppError"
 import { CreateCategoryInput, UpdateCategoryInput, CategoryTranslationInput } from "../schemas/category.schema"
 import { generateUniqueSlug } from "../../../shared/utils/slug.util"
 import { resolveCatalogImage } from "../../../shared/utils/catalogImage.util"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 
 const IMAGE_FOLDER = "categories"
 
@@ -14,7 +14,7 @@ async function listCategories(pagination?: PaginationParams, search?: string): P
     const where: WhereOptions = search ? { displayName: { [Op.iLike]: `%${search}%` } } : {}
     return paginate(
         Category,
-        { where, order: [["isActive", "DESC"], ["displayName", "ASC"]], include: [{ model: CategoryTranslation, as: "translations" }] },
+        { where, order: NEWEST_FIRST, include: [{ model: CategoryTranslation, as: "translations" }] },
         pagination
     )
 }

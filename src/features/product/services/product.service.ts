@@ -15,7 +15,7 @@ import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { CreateProductInput, UpdateProductInput, ProductTranslationInput } from "../schemas/product.schema"
 import { generateUniqueSlug } from "../../../shared/utils/slug.util"
 import { resolveCatalogImage } from "../../../shared/utils/catalogImage.util"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 import { duplicateProduct } from "./productDuplication.service"
 
 const IMAGE_FOLDER = "products"
@@ -45,7 +45,7 @@ async function listProducts(pagination?: PaginationParams, search?: string): Pro
         Product,
         {
             where,
-            order: [["createdAt", "DESC"], ["id", "DESC"]],
+            order: NEWEST_FIRST,
             include: [
                 { model: ProductTranslation, as: "translations" }, CLIENT_INCLUDE,
                 // One batch for the page, including inactive SKUs; never a request per product.

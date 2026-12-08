@@ -3,7 +3,7 @@ import type { Transaction } from "sequelize"
 import sequelize from "../../../database/connection"
 import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { businessDayKey } from "../../../shared/utils/businessTime.util"
-import { paginate, type PaginationParams, type PaginatedResult } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, type PaginationParams, type PaginatedResult } from "../../../shared/utils/pagination.util"
 import TransformationConfiguration from "../models/TransformationConfiguration.model"
 import TransformationConfigurationRevision from "../models/TransformationConfigurationRevision.model"
 import TransformationExchangeRate from "../models/TransformationExchangeRate.model"
@@ -52,7 +52,7 @@ function rateDto(row: TransformationExchangeRate | null) {
     return row ? { revision: row.revision, gtqPerUsd: Number(row.gtqPerUsd), rateDate: row.rateDate, source: row.source } : null
 }
 async function list() {
-    return withCapacities((await TransformationConfiguration.findAll({ order: [["displayName", "ASC"], ["id", "ASC"]] })).map(configurationDto))
+    return withCapacities((await TransformationConfiguration.findAll({ order: NEWEST_FIRST })).map(configurationDto))
 }
 async function get(id: number) {
     const row = await TransformationConfiguration.findByPk(id)
@@ -63,7 +63,7 @@ async function paginatedList(pagination: PaginationParams, search?: string): Pro
     const pattern = search ? `%${search}%` : undefined
     const result = await paginate(TransformationConfiguration, {
         where: pattern ? { [Op.or]: ["displayName", "sourceCode", "sourceName", "targetCode", "targetName"].map(field => ({ [field]: { [Op.iLike]: pattern } })) } : undefined,
-        order: [["displayName", "ASC"], ["id", "ASC"]],
+        order: NEWEST_FIRST,
     }, pagination)
     return { ...result, data: await withCapacities(result.data.map(configurationDto)) }
 }

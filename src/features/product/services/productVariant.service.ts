@@ -1,3 +1,4 @@
+import { NEWEST_FIRST } from "../../../shared/utils/pagination.util"
 import { Op, WhereOptions, col, fn, where, UniqueConstraintError } from "sequelize"
 import type { Transaction } from "sequelize"
 import ProductVariant from "../models/ProductVariant.model"
@@ -15,7 +16,7 @@ import type { DuplicateProductVariantInput } from "../schemas/productDuplication
 import { withMaterialWriteTransaction } from "./materialWriteTransaction"
 
 async function listProductVariants(): Promise<ProductVariant[]> {
-    return ProductVariant.findAll({ where: { isActive: true }, order: [["id", "DESC"]] })
+    return ProductVariant.findAll({ where: { isActive: true }, order: NEWEST_FIRST })
 }
 
 async function getProductVariantById(id: number): Promise<ProductVariant> {

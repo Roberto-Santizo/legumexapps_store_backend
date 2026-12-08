@@ -2,7 +2,7 @@ import { Op, WhereOptions } from "sequelize"
 import Destination from "../models/Destination.model"
 import { NotFoundError } from "../../../shared/errors/AppError"
 import { CreateDestinationInput, UpdateDestinationInput } from "../schemas/destination.schema"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 
 async function listDestinations(pagination?: PaginationParams, search?: string, country?: string): Promise<PaginatedResult<Destination>> {
     const where: WhereOptions = {
@@ -10,7 +10,7 @@ async function listDestinations(pagination?: PaginationParams, search?: string, 
         ...(search ? { displayName: { [Op.iLike]: `%${search}%` } } : {}),
         ...(country ? { country } : {}),
     }
-    return paginate(Destination, { where, order: [["displayName", "DESC"]] }, pagination)
+    return paginate(Destination, { where, order: NEWEST_FIRST }, pagination)
 }
 
 async function getDestinationById(id: number): Promise<Destination> {

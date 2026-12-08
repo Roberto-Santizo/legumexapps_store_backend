@@ -11,7 +11,7 @@ import { unitService } from "../../unit/services/unit.service"
 import { AppError, BulkImportError, NotFoundError, RowIssue } from "../../../shared/errors/AppError"
 import { CreateRawMaterialInput, UpdateRawMaterialInput, RawMaterialTranslationInput, createRawMaterialSchema } from "../schemas/rawMaterial.schema"
 import { generateUniqueSlug } from "../../../shared/utils/slug.util"
-import { paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 import {
     ImportCellValue,
     isImportRowBlank,
@@ -46,7 +46,7 @@ async function listRawMaterials(pagination?: PaginationParams, search?: string):
     }
     return paginate(
         RawMaterial,
-        { where, order: [["displayName", "DESC"]], include: [{ model: RawMaterialTranslation, as: "translations" }, TRANSFORMATION_INCLUDE] },
+        { where, order: NEWEST_FIRST, include: [{ model: RawMaterialTranslation, as: "translations" }, TRANSFORMATION_INCLUDE] },
         pagination
     )
 }

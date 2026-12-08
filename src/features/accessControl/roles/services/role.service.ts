@@ -2,11 +2,11 @@ import { Op, WhereOptions } from "sequelize"
 import {CreateRoleInput,UpdateRoleInput} from "../schemas/role.schema"
 import { NotFoundError } from "../../../../shared/errors/AppError"
 import Role from "../models/Role.model"
-import { paginate, PaginatedResult, PaginationParams } from "../../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../../shared/utils/pagination.util"
 
 async function listRoles(pagination?: PaginationParams, search?: string): Promise<PaginatedResult<Role>> {
     const where: WhereOptions = { isActive: true, ...(search ? { name: { [Op.iLike]: `%${search}%` } } : {}) }
-    return paginate(Role, { where, order: [["name", "DESC"]] }, pagination)
+    return paginate(Role, { where, order: NEWEST_FIRST }, pagination)
 }
 
 async function getRoleById(id:number): Promise<Role> {

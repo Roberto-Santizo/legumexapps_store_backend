@@ -1,3 +1,4 @@
+import { NEWEST_FIRST } from "../../../shared/utils/pagination.util"
 import { Op } from "sequelize"
 import type { Transaction } from "sequelize"
 import sequelize from "../../../database/connection"
@@ -32,7 +33,7 @@ function dto(row: RepackingCapacity) {
 }
 
 async function list() {
-    const rows = await RepackingCapacity.findAll({ include: INCLUDE, order: [[sequelize.literal(`"RepackingCapacity"."presentationId" IS NOT NULL`), "ASC"], [sequelize.col("presentation.displayLabel"), "ASC"], ["id", "ASC"]] })
+    const rows = await RepackingCapacity.findAll({ include: INCLUDE, order: NEWEST_FIRST })
     return rows.map(dto)
 }
 

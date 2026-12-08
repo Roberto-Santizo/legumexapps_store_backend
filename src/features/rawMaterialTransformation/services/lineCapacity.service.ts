@@ -3,7 +3,7 @@ import type { Transaction, WhereOptions } from "sequelize"
 import sequelize from "../../../database/connection"
 import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { toDecimal } from "../../../shared/utils/money.util"
-import { paginate, type PaginatedResult } from "../../../shared/utils/pagination.util"
+import { NEWEST_FIRST, paginate, type PaginatedResult } from "../../../shared/utils/pagination.util"
 import LaborTemplate from "../models/LaborTemplate.model"
 import LaborTemplateLine from "../models/LaborTemplateLine.model"
 import TransformationConfiguration from "../models/TransformationConfiguration.model"
@@ -49,7 +49,7 @@ async function list(query: LineCapacityQuery): Promise<PaginatedResult<LineCapac
     if (query.sourceCode) conditions.push(sqlWhere(fn("lower", col("source.code")), query.sourceCode.toLowerCase()))
     const result = await paginate(TransformationLineCapacity, {
         where: conditions.length ? { [Op.and]: conditions } : undefined, include: INCLUDE, attributes: ATTRIBUTES,
-        order: [[col("source.code"), "ASC"], ["stage", "ASC"], [col("template.code"), "ASC"], ["id", "ASC"]],
+        order: NEWEST_FIRST,
     }, { page: query.page, limit: query.limit })
     return { ...result, data: result.data.map(dto) }
 }

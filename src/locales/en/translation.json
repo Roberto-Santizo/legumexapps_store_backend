@@ -349,7 +349,7 @@
     "catalog_quote_changed": "Catalog or prices changed. Review a new quotation.",
     "packaging_generic_not_available": "Generic materials are not yet available for quote configurations.",
     "packaging_associations_protected": "The classification or level of a material with existing associations cannot be changed.",
-    "packaging_english_name_required": "The English name is required when the file includes that column.",
+    "packaging_english_name_required": "The English name is required.",
     "raw_material_transformation_codes_must_differ": "The processed raw material code must differ from the unprocessed code.",
     "raw_material_transformation_pounds_per_unit_required": "\"{{concept}}\" is entered per unit or per batch: specify how many processed pounds it covers.",
     "raw_material_transformation_pounds_per_unit_not_allowed": "\"{{concept}}\" is entered per pound: pounds per unit must be empty.",
@@ -446,7 +446,9 @@
     "production_import_routeExists": "Route “{{name}}” from {{source}} to {{output}} already exists. Edit it in Production parameters.",
     "production_import_outputManaged": "Raw material {{code}} already has a transformation. Edit it in Raw material transformation.",
     "production_import_rateRequired": "No exchange rate is configured. Set it in Production parameters before loading routes.",
-    "production_import_changed": "The file or the catalog changed since validation. Validate again before confirming."
+    "production_import_changed": "The file or the catalog changed since validation. Validate again before confirming.",
+    "bulk_import_unknown_value": "\"{{value}}\" is not valid in the {{column}} column. Use one of these values: {{validValues}}.",
+    "packaging_import_sheet_missing": "The file has no \"{{sheet}}\" sheet. Download the current template and fill in that sheet without renaming it."
   },
   "quoteReview": {
     "email": {

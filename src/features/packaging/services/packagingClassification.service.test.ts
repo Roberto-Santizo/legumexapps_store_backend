@@ -1,5 +1,5 @@
 import "reflect-metadata"
-import ExcelJS from "exceljs"
+import { buildPackagingImportWorkbook } from "../../../shared/test-utils/packagingImportWorkbook"
 jest.mock("../models/Packaging.model", () => ({ __esModule: true, default: {
     create: jest.fn(), findOne: jest.fn(), findAll: jest.fn(), bulkCreate: jest.fn(), update: jest.fn(),
     sequelize: { transaction: jest.fn(async (work: (transaction: object) => unknown) => work({})), query: jest.fn() },
@@ -10,6 +10,7 @@ import PalletKitMaterial from "../../palletKit/models/PalletKitMaterial.model"
 import { packagingService } from "./packaging.service"
 import { createPackagingSchema, updatePackagingSchema } from "../schemas/packaging.schema"
 import { BulkImportError } from "../../../shared/errors/AppError"
+import { normalizeImportText as normalize } from "../../../shared/utils/excelImport.util"
 const base = { displayNameEn: "Material", code: "LEG-001", displayName: "Material", packagingRole: "unit" as const, unitCost: 0.1234 }
 it.each([ ["CAJA", "per_box", 1], ["TARIMA", "per_pallet", 1], ["ESQUINERO", "per_pallet", 4], ["STRETCH", "per_pallet", 93.3] ] as const)("resolves individual %s consumption on the server for create and edit", async (materialType, basis, quantity) => {
     const input = { ...base, classification: "specific" as const, packagingRole: "pallet" as const, materialType, defaultQuantityBasis: "per_pallet" as const, defaultQuantityValue: 999 }
@@ -23,38 +24,30 @@ it.each([ ["CAJA", "per_box", 1], ["TARIMA", "per_pallet", 1], ["ESQUINERO", "pe
         expect(jest.mocked(mock).mock.calls[0][0]).toHaveProperty("materialType", materialType)
     }
 })
+const PALLET = "Material de paletización"
+const UNIT = "Empaque individual"
+const row = (values: Record<string, string | number | null>) => ({ "Código": base.code, "Nombre": base.displayName, "Rol del material": UNIT, "Costo tramo 1 (USD)": base.unitCost, ...values })
 it.each([
     ["CAJA", "per_box", 1], ["TARIMA", "per_pallet", 1],
     ["ESQUINERO", "per_pallet", 4], ["STRETCH", "per_pallet", 93.3],
 ])("assigns fixed consumption for %s without interpreting the material name", async (type, basis, quantity) => {
-    const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet("Empaques")
-    sheet.addRow(["Código", "Nombre", "Rol del material", "Costo", "Tipo de material"])
-    sheet.addRow([base.code, "Nombre sin significado", "pallet", base.unitCost, type])
-    await packagingService.bulkImportPackagings(Buffer.from(await workbook.xlsx.writeBuffer()))
+    await packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([row({ "Nombre": "Nombre sin significado", "Rol del material": PALLET, "Tipo de material": type })]))
     expect(Packaging.bulkCreate).toHaveBeenCalledWith([expect.objectContaining({ defaultQuantityBasis: basis, defaultQuantityValue: quantity })])
 })
-it.each(["", "INTERMEDIO", "INDIVIDUAL"])("rejects missing or incompatible pallet type %s without writes", async type => {
-    const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet("Empaques")
-    sheet.addRow(["Código", "Nombre", "Rol del material", "Costo", "Tipo de material"])
-    sheet.addRow([base.code, "Tarima", "pallet", base.unitCost, type])
-    await expect(packagingService.bulkImportPackagings(Buffer.from(await workbook.xlsx.writeBuffer()))).rejects.toBeInstanceOf(BulkImportError)
+it.each(["", "INTERMEDIO", "INDIVIDUAL", "OTRO PALETIZACIÓN"])("rejects missing or incompatible pallet type %s without writes", async type => {
+    await expect(packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([row({ "Nombre": "Tarima", "Rol del material": PALLET, "Tipo de material": type })]))).rejects.toBeInstanceOf(BulkImportError)
     expect(Packaging.bulkCreate).not.toHaveBeenCalled()
 })
 it("imports a box label with its own cost and explicit OTHER catalog consumption", async () => {
-    const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet("Empaques")
-    sheet.addRow(["Código", "Nombre", "Rol del material", "Costo", "Tipo de material", "Base de consumo (OTRO)", "Cantidad de consumo (OTRO)"])
-    sheet.addRow([base.code, "Box label", "pallet", 0.05, "OTRO", "per_box", 2])
-    await packagingService.bulkImportPackagings(Buffer.from(await workbook.xlsx.writeBuffer()))
+    await packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([row({ "Nombre": "Box label", "Rol del material": PALLET, "Costo tramo 1 (USD)": 0.05, "Tipo de material": "OTRO", "Base de consumo": "Por caja", "Cantidad de consumo": 2 })]))
     expect(Packaging.bulkCreate).toHaveBeenCalledWith([expect.objectContaining({ materialType: "OTRO", unitCost: 0.05, defaultQuantityBasis: "per_box", defaultQuantityValue: 2 })])
 })
 it.each([
-    ["OTRO", "per_box", null], ["OTRO", "", 2], ["OTRO", "per_unit", 1], ["OTRO", "per_box", 0],
-    ["OTRO", "per_box", 1.001], ["OTRO", "per_box", "0x10"], ["CAJA", "per_box", 2], ["INDIVIDUAL", "per_box", 1],
+    ["OTRO", "Por caja", null], ["OTRO", "", 2], ["OTRO", "Por unidad", 1], ["OTRO", "per_box", 1], ["OTRO", "Por caja", 0],
+    ["OTRO", "Por caja", 1.001], ["OTRO", "Por caja", "0x10"], ["CAJA", "Por caja", 2], ["INDIVIDUAL", "Por caja", 1],
 ])("rejects invalid or misplaced OTHER consumption %s/%s/%s before writing", async (type, basis, quantity) => {
-    const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet("Empaques")
-    sheet.addRow(["Código", "Nombre", "Rol del material", "Costo", "Tipo de material", "Base de consumo (OTRO)", "Cantidad de consumo (OTRO)"])
-    sheet.addRow([base.code, "Material", type === "INDIVIDUAL" ? "unit" : "pallet", 0.05, type, basis, quantity])
-    await expect(packagingService.bulkImportPackagings(Buffer.from(await workbook.xlsx.writeBuffer()))).rejects.toBeInstanceOf(BulkImportError)
+    const buffer = await buildPackagingImportWorkbook([row({ "Nombre": "Material", "Rol del material": type === "INDIVIDUAL" ? UNIT : PALLET, "Costo tramo 1 (USD)": 0.05, "Tipo de material": type, "Base de consumo": basis, "Cantidad de consumo": quantity })])
+    await expect(packagingService.bulkImportPackagings(buffer)).rejects.toBeInstanceOf(BulkImportError)
     expect(Packaging.bulkCreate).not.toHaveBeenCalled()
 })
 beforeEach(() => {
@@ -116,11 +109,8 @@ it("requires both names on creation and allows a historical English name to rema
     await packagingService.updatePackaging(1, { ...base, displayNameEn: " " })
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ displayName: base.displayName, displayNameEn: null }), { transaction: {} })
 })
-it.each(["Bag", "", null, 123])("imports the new English column without inventing names: %s", async displayNameEn => {
-    const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet("Empaques")
-    sheet.addRow(["Código", "Nombre (Español)", "Nombre (Inglés)", "Rol", "Costo"])
-    sheet.addRow([base.code, "Nombre original", displayNameEn, "unit", 0.1234])
-    const buffer = Buffer.from(await workbook.xlsx.writeBuffer())
+it.each(["Bag", "", null, 123])("imports the English name without inventing one: %s", async displayNameEn => {
+    const buffer = await buildPackagingImportWorkbook([row({ "Nombre": "Nombre original", "Nombre (Inglés)": displayNameEn })])
     if (displayNameEn === "Bag") {
         await packagingService.bulkImportPackagings(buffer)
         expect(Packaging.bulkCreate).toHaveBeenCalledWith([expect.objectContaining({ displayName: "Nombre original", displayNameEn: "Bag", classification: "specific" })])
@@ -139,40 +129,35 @@ it("rejects generic materials in fixed-product association validation", async ()
     await expect(packagingService.assertPackagingHasRole(1, "unit")).rejects.toMatchObject({ key: "errors.packaging_generic_not_available" })
 })
 it("preserves twelve-decimal packaging costs imported from Excel", async () => {
-    const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet("Empaques")
-    sheet.addRow(["Código", "Nombre", "Rol del material", "Costo"])
-    sheet.addRow([base.code, base.displayName, base.packagingRole, 0.123456789012])
-    await packagingService.bulkImportPackagings(Buffer.from(await workbook.xlsx.writeBuffer()))
+    await packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([row({ "Costo tramo 1 (USD)": 0.123456789012 })]))
     expect(Packaging.bulkCreate).toHaveBeenCalledWith([expect.objectContaining({ unitCost: 0.123456789012 })])
 })
-it.each([undefined, "", "specific", "Específico", "Específico de cliente", "especifico de cliente", "generic", "Genérico", "invalid"])("imports classification %s with conservative legacy fallback", async classification => {
-    const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet("Empaques")
-    sheet.addRow(["Código", "Nombre", "Rol del material", "Costo", ...(classification === undefined ? [] : ["Clasificación"])])
-    const generic = classification === "generic" || classification === "Genérico"
-    sheet.addRow([generic ? "" : base.code, base.displayName, base.packagingRole, base.unitCost, ...(classification === undefined ? [] : [classification])])
-    const buffer = Buffer.from(await workbook.xlsx.writeBuffer())
-    if (classification === "invalid") {
-        await expect(packagingService.bulkImportPackagings(buffer)).rejects.toBeInstanceOf(BulkImportError)
-        expect(Packaging.bulkCreate).not.toHaveBeenCalled()
-    } else {
-        await packagingService.bulkImportPackagings(buffer)
-        expect(jest.mocked(Packaging.bulkCreate).mock.calls[0][0]).toEqual([expect.objectContaining({ ...base, code: generic ? "GEN-IND-0001" : base.code, displayNameEn: null, classification: generic ? "generic" : "specific" })])
-    }
+it.each(["", "Específico de cliente", "especifico de cliente", "Genérico", "GENERICO"])("imports classification %s (empty = Específico de cliente)", async classification => {
+    const generic = normalize(classification) === "generico"
+    await packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([row({ "Clasificación": classification, "Código": generic ? "" : base.code })]))
+    expect(jest.mocked(Packaging.bulkCreate).mock.calls[0][0]).toEqual([expect.objectContaining({ ...base, code: generic ? "GEN-IND-0001" : base.code, classification: generic ? "generic" : "specific" })])
+})
+it.each(["specific", "generic", "Específico", "invalid"])("rejects classification %s that is not in the template list", async classification => {
+    const rejected = await packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([row({ "Clasificación": classification })])).catch(error => error)
+    expect(rejected).toBeInstanceOf(BulkImportError)
+    expect(rejected.rowIssues).toEqual([expect.objectContaining({ row: 2, field: "classification", key: "errors.bulk_import_unknown_value" })])
+    expect(Packaging.bulkCreate).not.toHaveBeenCalled()
 })
 
 it("bulk import: specific rows need their code, generic rows must leave it empty and get consecutive codes", async () => {
-    const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet("Empaques")
-    sheet.addRow(["Clasificación", "Código", "Nombre", "Rol del material", "Costo"])
-    sheet.addRow(["Específico", "", "Sin código", "unit", 1])
-    sheet.addRow(["Genérico", "MIO-1", "Con código", "unit", 1])
-    const rejected = await packagingService.bulkImportPackagings(Buffer.from(await workbook.xlsx.writeBuffer())).catch(error => error)
+    const specific = "Específico de cliente", generic = "Genérico"
+    const rejected = await packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([
+        row({ "Clasificación": specific, "Código": "", "Nombre": "Sin código", "Costo tramo 1 (USD)": 1 }),
+        row({ "Clasificación": generic, "Código": "MIO-1", "Nombre": "Con código", "Costo tramo 1 (USD)": 1 }),
+    ])).catch(error => error)
     expect(rejected).toBeInstanceOf(BulkImportError)
     expect(rejected.rowIssues).toEqual([expect.objectContaining({ row: 2, field: "code", key: "errors.packaging_code_required" }), expect.objectContaining({ row: 3, field: "code", key: "errors.packaging_generic_code_forbidden" })])
-    const valid = new ExcelJS.Workbook(), rows = valid.addWorksheet("Empaques")
-    rows.addRow(["Clasificación", "Código", "Nombre", "Rol del material", "Costo"])
-    rows.addRow(["Genérico", "", "Bolsa A", "unit", 1]); rows.addRow(["Específico", "CLI-1", "Bolsa cliente", "unit", 1]); rows.addRow(["Genérico", "", "Bolsa B", "unit", 1])
     jest.mocked(Packaging.findAll).mockResolvedValueOnce([]).mockResolvedValueOnce([{ code: "GEN-IND-0041" }] as Packaging[])
-    await packagingService.bulkImportPackagings(Buffer.from(await valid.xlsx.writeBuffer()))
+    await packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([
+        row({ "Clasificación": generic, "Código": "", "Nombre": "Bolsa A", "Costo tramo 1 (USD)": 1 }),
+        row({ "Clasificación": specific, "Código": "CLI-1", "Nombre": "Bolsa cliente", "Costo tramo 1 (USD)": 1 }),
+        row({ "Clasificación": generic, "Código": "", "Nombre": "Bolsa B", "Costo tramo 1 (USD)": 1 }),
+    ]))
     expect(jest.mocked(Packaging.bulkCreate).mock.calls[0][0].map(row => row.code)).toEqual(["GEN-IND-0042", "CLI-1", "GEN-IND-0043"])
 })
 

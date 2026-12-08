@@ -1,16 +1,16 @@
 import type { ParsedWorkbook, ParsedRow, ParsedWorksheet } from "../../../shared/utils/parsedWorkbook"
 import { parseExactNumber } from "../../../shared/utils/exactNumber.util"
 import { Op, Transaction, WhereOptions } from "sequelize"
-import ExcelJS from "exceljs"
 import Packaging from "../models/Packaging.model"
 import { lockGenericCodes, nextGenericCodes } from "./packagingCode.service"
+import { buildPackagingImportTemplate, PACKAGING_IMPORT_SHEETS } from "./packagingImportTemplate"
 import { PACKAGING_MATERIAL_TYPES, PALLET_MATERIAL_TYPES, fixedPalletConsumption, type PalletMaterialType } from "../constants/packagingMaterialType.constant"
 import PalletKitMaterial from "../../palletKit/models/PalletKitMaterial.model"
 import UnitMaterial from "../../product/models/ProductVariantUnitMaterial.model"
 import IntermediateMaterial from "../../product/models/ProductVariantIntermediateMaterial.model"
 import PalletMaterial from "../../product/models/ProductVariantPalletMaterial.model"
 import GenericMaterial from "../../genericPackaging/models/GenericPackagingConfigurationMaterial.model"
-import { packagingVolumePricingFields, packagingVolumePricingSchema } from "../schemas/packagingVolumePricing.schema"
+import { packagingVolumePricingSchema } from "../schemas/packagingVolumePricing.schema"
 import { AppError, BulkImportError, NotFoundError, RowIssue } from "../../../shared/errors/AppError"
 import { CreatePackagingInput, PackagingImportInput, UpdatePackagingInput, packagingDefaultsSchema, PackagingQuery, importLegacyPackagingSchema } from "../schemas/packaging.schema"
 import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
@@ -21,12 +21,14 @@ import {
     mapImportHeaders,
     normalizeImportText,
     readImportCell,
-    writeWorkbookToBuffer,
 } from "../../../shared/utils/excelImport.util"
 import {
     MAX_PACKAGING_IMPORT_ROWS,
+    CLASSIFICATION_LABELS,
     PACKAGING_IMPORT_COLUMNS,
+    PACKAGING_IMPORT_VOLUME_FIELDS,
     PACKAGING_ROLE_LABELS,
+    QUANTITY_BASIS_LABELS,
     PACKAGING_ROLE_LABEL_TO_KEY,
     PackagingImportField,
     REQUIRED_PACKAGING_IMPORT_FIELDS,
@@ -178,6 +180,17 @@ type PackagingRowValidation = {
     manuallyValidatedFields: Set<string>
 }
 
+// Valor de una lista desplegable de la plantilla → su clave interna; undefined si no es una de las etiquetas.
+function labelKey<K extends string>(labels: Record<K, string>, raw: ImportCellValue): K | undefined {
+    const text = normalizeImportText(raw)
+    return (Object.keys(labels) as K[]).find(key => normalizeImportText(labels[key]) === text)
+}
+
+function unknownValue(ctx: PackagingRowValidation, field: PackagingImportField, value: ImportCellValue, labels: Record<string, string>): RowIssue {
+    ctx.manuallyValidatedFields.add(field)
+    return { row: ctx.rowNumber, field, key: "errors.bulk_import_unknown_value", params: { value: String(value), column: PACKAGING_IMPORT_COLUMNS[field].header, validValues: Object.values(labels).join(", ") } }
+}
+
 function resolvePackagingRoleField(rawRole: ImportCellValue, ctx: PackagingRowValidation): string | undefined {
     if (rawRole === null) return undefined
     const resolvedRole = PACKAGING_ROLE_LABEL_TO_KEY[normalizeImportText(rawRole)]
@@ -297,16 +310,16 @@ function processPackagingImportRow(
     const resolvedRole = resolvePackagingRoleField(rawRole, ctx)
     const baseCandidate = buildPackagingImportCandidate({ rawCode, rawDisplayName, resolvedRole, rawUnitCost })
     const rawClassification = readImportCell(row, columnIndexByField.get("classification"))
-    const classificationKey = rawClassification == null || String(rawClassification).trim() === "" ? "specific" : normalizeImportText(String(rawClassification))
-    const classifications: Record<string, string> = { specific: "specific", especifico: "specific", especificos: "specific", "especifico de cliente": "specific", generic: "generic", generico: "generic", genericos: "generic" }
+    const classification = rawClassification == null || String(rawClassification).trim() === "" ? "specific" : labelKey(CLASSIFICATION_LABELS, rawClassification)
+    if (!classification) ctx.rowIssues.push(unknownValue(ctx, "classification", rawClassification, CLASSIFICATION_LABELS))
     const rawNameEn = readImportCell(row, columnIndexByField.get("displayNameEn"))
     const displayNameEn = rawNameEn == null || String(rawNameEn).trim() === "" ? null : typeof rawNameEn === "string" ? rawNameEn.trim() : rawNameEn
-    if (columnIndexByField.has("displayNameEn") && displayNameEn === null) ctx.rowIssues.push({ row: rowNumber, field: "displayNameEn", key: "errors.packaging_english_name_required" })
+    if (displayNameEn === null) ctx.rowIssues.push({ row: rowNumber, field: "displayNameEn", key: "errors.packaging_english_name_required" })
     // Pallet rows need their type (CAJA, TARIMA, ESQUINERO, STRETCH or OTRO); unit and intermediate rows may leave
     // it empty because it follows the level. Fixed types take their catalog consumption.
     const rawType = readImportCell(row, columnIndexByField.get("materialType"))
     const typeKey = rawType == null || String(rawType).trim() === "" ? "" : normalizeImportText(String(rawType))
-    const declaredType = PACKAGING_MATERIAL_TYPES.find(type => normalizeImportText(type) === typeKey) ?? (typeKey === normalizeImportText("OTRO PALETIZACIÓN") ? "OTRO" : undefined)
+    const declaredType = PACKAGING_MATERIAL_TYPES.find(type => normalizeImportText(type) === typeKey)
     const levelType = resolvedRole === "unit" ? "INDIVIDUAL" : resolvedRole === "intermediate" ? "INTERMEDIO" : undefined
     const palletType = resolvedRole === "pallet" && PALLET_MATERIAL_TYPES.includes(declaredType as PalletMaterialType) ? declaredType as PalletMaterialType : undefined
     if (resolvedRole && (resolvedRole === "pallet" ? !palletType : typeKey && declaredType !== levelType)) {
@@ -314,16 +327,18 @@ function processPackagingImportRow(
     }
     const rawBasis = readImportCell(row, columnIndexByField.get("defaultQuantityBasis"))
     const rawQuantity = readImportCell(row, columnIndexByField.get("defaultQuantityValue"))
-    const basis = String(rawBasis ?? "").trim()
+    const basisText = String(rawBasis ?? "").trim()
+    const basis = basisText === "" ? "" : labelKey(QUANTITY_BASIS_LABELS, basisText) ?? ""
+    if (basisText !== "" && !basis) ctx.rowIssues.push(unknownValue(ctx, "defaultQuantityBasis", rawBasis, QUANTITY_BASIS_LABELS))
     const quantity = String(rawQuantity ?? "").trim()
-    const hasConsumption = basis !== "" || quantity !== ""
+    const hasConsumption = basisText !== "" || quantity !== ""
     if (hasConsumption && palletType !== "OTRO") ctx.rowIssues.push({ row: rowNumber, field: "defaultQuantityBasis", key: "errors.packaging_import_other_consumption" })
-    const volumePricing: Partial<Record<keyof typeof packagingVolumePricingFields, number>> = {}
-    for (const field of Object.keys(packagingVolumePricingFields) as (keyof typeof packagingVolumePricingFields)[]) {
+    const volumePricing: Partial<Record<typeof PACKAGING_IMPORT_VOLUME_FIELDS[number], number>> = {}
+    for (const field of PACKAGING_IMPORT_VOLUME_FIELDS) {
         const raw = readImportCell(row, columnIndexByField.get(field))
         if (raw != null && String(raw).trim() !== "") volumePricing[field] = parseExactNumber(raw)
     }
-    const candidate = { ...baseCandidate, displayNameEn, classification: classifications[classificationKey] ?? classificationKey, materialType: palletType ?? levelType,
+    const candidate = { ...baseCandidate, displayNameEn, classification, materialType: palletType ?? levelType,
         ...volumePricing,
         ...(palletType && palletType !== "OTRO" ? fixedPalletConsumption(palletType) : {}),
         ...(hasConsumption && palletType === "OTRO" ? { defaultQuantityBasis: basis || undefined, defaultQuantityValue: quantity ? (/^\d+(?:\.\d+)?$/.test(quantity) ? Number(quantity) : Number.NaN) : undefined } : {}) }
@@ -360,8 +375,9 @@ function validatePackagingImportHeaders(sheet: ParsedWorksheet): Map<PackagingIm
 
 async function bulkImportPackagings(buffer: Buffer): Promise<Packaging[]> {
     const workbook: ParsedWorkbook = await loadWorkbookFromBuffer(buffer)
-    const sheet = workbook.worksheets[0]
-    if (!sheet || sheet.rowCount <= 1) {
+    const sheet = workbook.getWorksheet(PACKAGING_IMPORT_SHEETS.data)
+    if (!sheet) throw new AppError(422, "errors.packaging_import_sheet_missing", { sheet: PACKAGING_IMPORT_SHEETS.data })
+    if (sheet.rowCount <= 1) {
         throw new AppError(422, "errors.bulk_import_empty_file")
     }
 
@@ -403,86 +419,6 @@ async function bulkImportPackagings(buffer: Buffer): Promise<Packaging[]> {
             codes.set(role, await nextGenericCodes(role, candidates.filter(row => row.classification === "generic" && row.packagingRole === role).length, transaction))
         return Packaging.bulkCreate(candidates.map(row => row.classification === "generic" ? { ...row, code: codes.get(row.packagingRole)!.shift() } : row), { transaction })
     })
-}
-
-async function buildPackagingImportTemplate(): Promise<Buffer> {
-    const workbook = new ExcelJS.Workbook()
-
-    const sheet = workbook.addWorksheet("Empaques")
-    sheet.columns = [
-        // "Código" va primero en la plantilla; el parser mapea por nombre de encabezado, no por posición.
-        { header: PACKAGING_IMPORT_COLUMNS.classification.header, key: "classification", width: 25 },
-        { header: PACKAGING_IMPORT_COLUMNS.code.header, key: "code", width: 16 },
-        { header: PACKAGING_IMPORT_COLUMNS.displayNameEn.header, key: "displayNameEn", width: 32 },
-        { header: PACKAGING_IMPORT_COLUMNS.displayName.header, key: "displayName", width: 32 },
-        { header: PACKAGING_IMPORT_COLUMNS.packagingRole.header, key: "packagingRole", width: 34 },
-        { header: PACKAGING_IMPORT_COLUMNS.unitCost.header, key: "unitCost", width: 20 },
-        { header: PACKAGING_IMPORT_COLUMNS.materialType.header, key: "materialType", width: 24 },
-        { header: PACKAGING_IMPORT_COLUMNS.defaultQuantityBasis.header, key: "defaultQuantityBasis", width: 26 },
-        { header: PACKAGING_IMPORT_COLUMNS.defaultQuantityValue.header, key: "defaultQuantityValue", width: 28 },
-        { header: PACKAGING_IMPORT_COLUMNS.lowVolumeMaximumQuantity.header, key: "lowVolumeMaximumQuantity", width: 30 },
-        { header: PACKAGING_IMPORT_COLUMNS.mediumVolumeMaximumQuantity.header, key: "mediumVolumeMaximumQuantity", width: 30 },
-        { header: PACKAGING_IMPORT_COLUMNS.mediumVolumeUnitCost.header, key: "mediumVolumeUnitCost", width: 30 },
-        { header: PACKAGING_IMPORT_COLUMNS.highVolumeUnitCost.header, key: "highVolumeUnitCost", width: 30 },
-        { header: PACKAGING_IMPORT_COLUMNS.highVolumeMaximumQuantity.header, key: "highVolumeMaximumQuantity", width: 24 },
-        { header: PACKAGING_IMPORT_COLUMNS.fourthVolumeMaximumQuantity.header, key: "fourthVolumeMaximumQuantity", width: 24 },
-        { header: PACKAGING_IMPORT_COLUMNS.fourthVolumeUnitCost.header, key: "fourthVolumeUnitCost", width: 26 },
-    ]
-    sheet.getRow(1).font = { bold: true }
-    sheet.addRow({
-        code: "BOL-001",
-        displayName: "Bolsa plástica 2kg",
-        packagingRole: PACKAGING_ROLE_LABELS.unit,
-        unitCost: 1.25,
-        lowVolumeMaximumQuantity: 5000,
-        mediumVolumeMaximumQuantity: 10000,
-        highVolumeMaximumQuantity: 15000,
-        fourthVolumeMaximumQuantity: 20000,
-        fourthVolumeUnitCost: 0.6,
-        mediumVolumeUnitCost: 1,
-        highVolumeUnitCost: 0.8,
-    })
-    sheet.addRow({
-        code: "BOL-002",
-        displayName: "Bolsa grande 50 unidades",
-        packagingRole: PACKAGING_ROLE_LABELS.intermediate,
-        unitCost: 3.5
-    })
-    sheet.addRow({
-        code: "CAJ-001",
-        displayName: "Caja corrugada master",
-        packagingRole: PACKAGING_ROLE_LABELS.pallet,
-        unitCost: 2
-    })
-
-    for (const [code, displayName] of [["ESQ-001", "Esquinero"], ["TAR-001", "Tarima"], ["STR-001", "Stretch"]] as const) {
-        sheet.addRow({ code, displayName, packagingRole: PACKAGING_ROLE_LABELS.pallet, unitCost: 0 })
-    }
-    for (let row = 2; row <= sheet.rowCount; row++) {
-        sheet.getRow(row).getCell("classification").value = "Específico de cliente"
-        sheet.getRow(row).getCell("materialType").value = ["INDIVIDUAL", "INTERMEDIO", "CAJA", "ESQUINERO", "TARIMA", "STRETCH"][row - 2]
-        sheet.getRow(row).getCell("displayNameEn").value = ["Bag", "Intermediate bag", "Master carton", "Corner protector", "Pallet", "Stretch film"][row - 2]
-    }
-    // Generic example: the code stays empty, the system assigns GEN-IND-0001 style codes.
-    sheet.addRow({ classification: "Genérico", displayName: "Bolsa genérica con zipper", displayNameEn: "Generic zipper bag", packagingRole: PACKAGING_ROLE_LABELS.unit, unitCost: 0.1, materialType: "INDIVIDUAL" })
-    for (let row = 2; row <= MAX_PACKAGING_IMPORT_ROWS + 1; row++) {
-        sheet.getRow(row).getCell("defaultQuantityBasis").dataValidation = { type: "list", allowBlank: true, formulae: ['"per_box,per_pallet"'] }
-        sheet.getRow(row).getCell("materialType").dataValidation = { type: "list", allowBlank: true, formulae: ['"INDIVIDUAL,INTERMEDIO,CAJA,ESQUINERO,TARIMA,STRETCH,OTRO"'] }
-        sheet.getRow(row).getCell("classification").dataValidation = { type: "list", allowBlank: true, formulae: ['"Específico de cliente,Genérico"'] }
-    }
-
-    const helpSheet = workbook.addWorksheet("Valores permitidos")
-    helpSheet.columns = [{ header: `${PACKAGING_IMPORT_COLUMNS.packagingRole.header} (valores permitidos)`, key: "role", width: 42 }]
-    helpSheet.getRow(1).font = { bold: true }
-    Object.values(PACKAGING_ROLE_LABELS).forEach(label => helpSheet.addRow({ role: label }))
-    helpSheet.addRow({})
-    helpSheet.addRow({ role: "Precios por volumen específicos: cada límite incluye esa cantidad. Hasta 5,000 usa el costo alto/base; más de 5,000 y hasta 25,000 usa el medio; más de 25,000 usa el costo bajo, también por encima de 50,000. Los límites bajo y medio son editables y sus valores vacíos usan 5,000 y 25,000. El costo base es obligatorio; los otros dos son opcionales. Un costo vacío usa el anterior disponible; cero es un costo registrado." })
-    helpSheet.addRow({ role: "El volumen depende del consumo total de cada material elegido en ese producto cotizado: etiquetas por caja, multiplicadores individuales e intermedios redondeados hacia arriba. No se suman productos distintos. Las cajas pueden conservar solo su costo base. Las plantillas anteriores con referencias de volumen siguen siendo legibles; el límite medio explícito tiene prioridad sobre la referencia anterior de 25,000." })
-    helpSheet.addRow({ role: "Clasificación: Específico de cliente (material destinado a productos de clientes) o Genérico (material para configuraciones genéricas de productos nuevos). Columna ausente o celda vacía: Específico de cliente. Se aceptan los valores de plantillas anteriores. El código es interno, no requiere ERP." })
-    helpSheet.addRow({ role: `"${PACKAGING_IMPORT_COLUMNS.code.header}": obligatorio para materiales Específicos (el código que ya tiene el material del cliente; único, no puede repetirse). Para materiales Genéricos déjelo vacío: el sistema asigna GEN-IND-0001 (individual), GEN-INT-0001 (intermedio) o GEN-PAL-0001 (paletización).` })
-
-    helpSheet.addRow({ role: "Tipo de material: obligatorio para paletización (CAJA = 1 por caja; ESQUINERO = 4, TARIMA = 1 y STRETCH = 93.3 metros por pallet). El costo del stretch debe ser por metro. OTRO permite Base de consumo (OTRO) = per_box/per_pallet y Cantidad de consumo (OTRO) positiva; complete ambos o deje ambos vacíos. Ejemplo: etiqueta de caja = OTRO, per_box, 1; conserva su propio costo. Las demás clases dejan estas columnas vacías. El consumo individual se define al asociar el material al SKU. El tipo no se deduce del nombre." })
-    return writeWorkbookToBuffer(workbook)
 }
 
 export const packagingService = {

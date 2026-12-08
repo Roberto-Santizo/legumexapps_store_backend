@@ -23,35 +23,21 @@ import UnitMaterial from "../../product/models/ProductVariantUnitMaterial.model"
 import IntermediateMaterial from "../../product/models/ProductVariantIntermediateMaterial.model"
 import PalletMaterial from "../../product/models/ProductVariantPalletMaterial.model"
 import GenericMaterial from "../../genericPackaging/models/GenericPackagingConfigurationMaterial.model"
-import { getValidRangeSize } from "@microsoft/microsoft-graph-client"
+import { buildPackagingImportWorkbook, type PackagingSheetRow } from "../../../shared/test-utils/packagingImportWorkbook"
 
 const mockBulkCreate = Packaging.bulkCreate as unknown as jest.Mock
 const mockPackagingFindOne = Packaging.findOne as unknown as jest.Mock
 const mockPackagingFindAll = Packaging.findAll as unknown as jest.Mock
 const mockPackagingCreate = Packaging.create as unknown as jest.Mock
 
-type SheetRow = Record<string, string | number | undefined>
+type SheetRow = PackagingSheetRow
 
-// Arma un .xlsx real en memoria con los encabezados y filas dadas -- así el test ejercita el
-// parser de verdad (ExcelJS + el mapeo de encabezados/roles) en vez de mockear la lectura del
-// archivo, que es justo la parte más riesgosa de esta función.
-async function buildWorkbookBuffer(headers: string[], rows: SheetRow[]): Promise<Buffer> {
-    const workbook = new ExcelJS.Workbook()
-    const sheet = workbook.addWorksheet("Empaques")
-    sheet.addRow(headers)
-    for (const row of rows) {
-        sheet.addRow(headers.map(header => row[header]))
-    }
-    const arrayBuffer = await workbook.xlsx.writeBuffer()
-    return arrayBuffer as unknown as Buffer
-}
-
-// "Código" primero a propósito, igual que la plantilla real -- pero el parser mapea por nombre
-// de encabezado, no por posición, así que el orden acá no es lo que se está probando.
-const HEADERS = ["Código", "Nombre", "Rol del material", "Costo por unidad (USD)"]
+// Archivo .xlsx real con la plantilla actual: el test ejercita el parser de verdad (ExcelJS + mapeo de encabezados
+// y listas) en vez de mockear la lectura del archivo, que es justo la parte más riesgosa de esta función.
+const buildWorkbookBuffer = (rows: SheetRow[]) => buildPackagingImportWorkbook(rows)
 
 describe("specific packaging volume pricing import and edits", () => {
-    const volumeHeaders = ["Cantidad mínima volumen medio", "Costo volumen medio (USD)", "Cantidad mínima volumen alto", "Costo volumen alto (USD)"]
+    const volumeHeaders = ["Límite tramo 2", "Costo tramo 2 (USD)", "Límite tramo 3", "Costo tramo 3 (USD)"]
     beforeEach(() => {
         jest.clearAllMocks()
         mockPackagingFindOne.mockReset()
@@ -60,33 +46,32 @@ describe("specific packaging volume pricing import and edits", () => {
     })
 
     it("imports full tiers, one-price boxes, equal costs and a skipped middle tier", async () => {
-        const headers = [...HEADERS, "Tipo de material", ...volumeHeaders, "Límite volumen bajo"]
-        const buffer = await buildWorkbookBuffer(headers, [
-            { "Código": "V-BAG", "Nombre": "Bag", "Rol del material": "unit", "Costo por unidad (USD)": 0.12,
-                "Límite volumen bajo": 5000, [volumeHeaders[0]]: 25000, [volumeHeaders[1]]: 0.10, [volumeHeaders[2]]: 50000, [volumeHeaders[3]]: 0.08 },
-            { "Código": "V-BOX", "Nombre": "Box", "Rol del material": "pallet", "Tipo de material": "CAJA", "Costo por unidad (USD)": 2 },
-            { "Código": "V-EQUAL", "Nombre": "Equal", "Rol del material": "unit", "Costo por unidad (USD)": 0.12,
-                [volumeHeaders[0]]: 25000, [volumeHeaders[1]]: 0.12, [volumeHeaders[2]]: 50000, [volumeHeaders[3]]: 0.12 },
-            { "Código": "V-HIGH", "Nombre": "High only", "Rol del material": "unit", "Costo por unidad (USD)": 0.12,
-                [volumeHeaders[2]]: 50000, [volumeHeaders[3]]: 0 },
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "V-BAG", "Nombre": "Bag", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 0.12,
+                "Límite tramo 1": 5000, [volumeHeaders[0]]: 10000, [volumeHeaders[1]]: 0.10, [volumeHeaders[2]]: 15000, [volumeHeaders[3]]: 0.08 },
+            { "Código": "V-BOX", "Nombre": "Box", "Rol del material": "Material de paletización", "Tipo de material": "CAJA", "Costo tramo 1 (USD)": 2 },
+            { "Código": "V-EQUAL", "Nombre": "Equal", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 0.12,
+                [volumeHeaders[0]]: 10000, [volumeHeaders[1]]: 0.12, [volumeHeaders[2]]: 15000, [volumeHeaders[3]]: 0.12 },
+            { "Código": "V-HIGH", "Nombre": "High only", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 0.12,
+                [volumeHeaders[2]]: 15000, [volumeHeaders[3]]: 0 },
         ])
         const rows = await packagingService.bulkImportPackagings(buffer)
-        expect(rows[0]).toMatchObject({ lowVolumeMaximumQuantity: 5000, mediumVolumeMinimumQuantity: 25000, mediumVolumeUnitCost: 0.10, highVolumeMinimumQuantity: 50000, highVolumeUnitCost: 0.08 })
+        expect(rows[0]).toMatchObject({ lowVolumeMaximumQuantity: 5000, mediumVolumeMaximumQuantity: 10000, mediumVolumeUnitCost: 0.10, highVolumeMaximumQuantity: 15000, highVolumeUnitCost: 0.08 })
         expect(rows[1]).not.toHaveProperty("mediumVolumeUnitCost")
         expect(rows[2]).toMatchObject({ mediumVolumeUnitCost: 0.12, highVolumeUnitCost: 0.12 })
         expect(rows[3]).toMatchObject({ highVolumeUnitCost: 0 })
     })
 
     it.each([
-        { "Cantidad mínima volumen medio": 0 },
-        { "Costo volumen medio (USD)": -0.1 },
-        { "Cantidad mínima volumen medio": 4000, "Costo volumen medio (USD)": 0.1, "Cantidad mínima volumen alto": 20000, "Costo volumen alto (USD)": 0.08 },
-        { "Cantidad mínima volumen alto": 50000, "Costo volumen alto (USD)": -1 },
-        { "Cantidad mínima volumen alto": 50000, "Costo volumen alto (USD)": "not-a-price" },
+        { "Límite tramo 2": 0 },
+        { "Costo tramo 2 (USD)": -0.1 },
+        { "Límite tramo 2": 4000, "Costo tramo 2 (USD)": 0.1, "Límite tramo 3": 20000, "Costo tramo 3 (USD)": 0.08 },
+        { "Límite tramo 3": 50000, "Costo tramo 3 (USD)": -1 },
+        { "Límite tramo 3": 50000, "Costo tramo 3 (USD)": "not-a-price" },
     ])("rejects the whole workbook with row/field evidence for invalid tiers %j", invalid => {
-        return buildWorkbookBuffer([...HEADERS, ...volumeHeaders], [
-            { "Código": "GOOD", "Nombre": "Good", "Rol del material": "unit", "Costo por unidad (USD)": 0.12 },
-            { "Código": "BAD", "Nombre": "Bad", "Rol del material": "unit", "Costo por unidad (USD)": 0.12, ...invalid },
+        return buildWorkbookBuffer([
+            { "Código": "GOOD", "Nombre": "Good", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 0.12 },
+            { "Código": "BAD", "Nombre": "Bad", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 0.12, ...invalid },
         ]).then(async buffer => {
             await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({ rowIssues: expect.arrayContaining([expect.objectContaining({ row: 3, field: expect.stringMatching(/Volume/) })]) })
             expect(mockBulkCreate).not.toHaveBeenCalled()
@@ -94,8 +79,8 @@ describe("specific packaging volume pricing import and edits", () => {
     })
 
     it("rejects generic rows carrying specific-only volume pricing", async () => {
-        const buffer = await buildWorkbookBuffer([...HEADERS, "Clasificación", ...volumeHeaders], [
-            { "Nombre": "Generic", "Rol del material": "unit", "Costo por unidad (USD)": 0.12, "Clasificación": "Genérico", [volumeHeaders[0]]: 25000, [volumeHeaders[1]]: 0.1 },
+        const buffer = await buildWorkbookBuffer([
+            { "Nombre": "Generic", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 0.12, "Clasificación": "Genérico", [volumeHeaders[0]]: 25000, [volumeHeaders[1]]: 0.1 },
         ])
         await expect(packagingService.bulkImportPackagings(buffer)).rejects.toBeInstanceOf(BulkImportError)
         expect(mockBulkCreate).not.toHaveBeenCalled()
@@ -133,16 +118,14 @@ describe("specific packaging volume pricing import and edits", () => {
     })
 
     it("imports canonical inclusive limits without obsolete minimum references", async () => {
-        const headers = [...HEADERS, "Límite volumen bajo", "Límite volumen medio", "Costo volumen medio (USD)", "Costo volumen alto (USD)"]
-        const buffer = await buildWorkbookBuffer(headers, [{ "Código": "RANGES", "Nombre": "Range bag", "Rol del material": "unit", "Costo por unidad (USD)": 3,
-            "Límite volumen bajo": 5000, "Límite volumen medio": 25000, "Costo volumen medio (USD)": 2, "Costo volumen alto (USD)": 1 }])
+        const buffer = await buildWorkbookBuffer([{ "Código": "RANGES", "Nombre": "Range bag", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 3,
+            "Límite tramo 1": 5000, "Límite tramo 2": 25000, "Costo tramo 2 (USD)": 2, "Costo tramo 3 (USD)": 1 }])
         const rows = await packagingService.bulkImportPackagings(buffer)
         expect(rows[0]).toMatchObject({ lowVolumeMaximumQuantity: 5000, mediumVolumeMaximumQuantity: 25000, unitCost: 3, mediumVolumeUnitCost: 2, highVolumeUnitCost: 1 })
     })
 
     it("imports four numbered tiers and preserves an explicit fourth-tier zero", async () => {
-        const headers = ["Código", "Nombre", "Rol del material", "Costo tramo 1 (USD)", "Límite tramo 1", "Límite tramo 2", "Límite tramo 3", "Límite tramo 4", "Costo tramo 2 (USD)", "Costo tramo 3 (USD)", "Costo tramo 4 (USD)"]
-        const buffer = await buildWorkbookBuffer(headers, [{ "Código": "FOUR", "Nombre": "Bag", "Rol del material": "unit", "Costo tramo 1 (USD)": 3,
+        const buffer = await buildWorkbookBuffer([{ "Código": "FOUR", "Nombre": "Bag", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 3,
             "Límite tramo 1": 5000, "Límite tramo 2": 10000, "Límite tramo 3": 15000, "Límite tramo 4": 20000,
             "Costo tramo 2 (USD)": 2, "Costo tramo 3 (USD)": 1, "Costo tramo 4 (USD)": 0 }])
         const rows = await packagingService.bulkImportPackagings(buffer)
@@ -170,62 +153,66 @@ describe("packagingService.bulkImportPackagings", () => {
         mockPackagingFindAll.mockResolvedValue([]) // ningún código ya existe en la BD, por defecto
     })
 
-    it.each(["Costo por unidad (USD)", "Costo por unidad (Q)"])("conserva 0.03 sin conversión con el encabezado %s", async header => {
-        const buffer = await buildWorkbookBuffer(["Código", "Nombre", "Rol del material", header], [
-            { "Código": "USD-001", "Nombre": "Bolsa", "Rol del material": "unit", [header]: 0.03 },
+    it("conserva 0.03 sin conversión", async () => {
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "USD-001", "Nombre": "Bolsa", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 0.03 },
         ])
 
         await packagingService.bulkImportPackagings(buffer)
 
         expect(mockBulkCreate).toHaveBeenCalledWith([
-            { code: "USD-001", displayName: "Bolsa", packagingRole: "unit", unitCost: 0.03, classification: "specific", displayNameEn: null, materialType: "INDIVIDUAL" },
+            { code: "USD-001", displayName: "Bolsa", packagingRole: "unit", unitCost: 0.03, classification: "specific", displayNameEn: "Bolsa", materialType: "INDIVIDUAL" },
         ])
     })
 
     it("importa todas las filas válidas de un archivo bien formado (los 3 roles)", async () => {
-        const buffer = await buildWorkbookBuffer([...HEADERS, "Tipo de material"], [
-            { "Código": "BOL-001", "Nombre": "Bolsa plástica 2kg", "Rol del material": "Empaque individual", "Costo por unidad (USD)": 1.25 },
-            { "Código": "BOL-002", "Nombre": "Bolsa grande 50u", "Rol del material": "Empaque intermedio (bolsa grande)", "Costo por unidad (USD)": 3.5 },
-            { "Código": "CAJ-001", "Nombre": "Caja corrugada master", "Rol del material": "Material de paletización", "Costo por unidad (USD)": 2, "Tipo de material": "CAJA" },
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "BOL-001", "Nombre": "Bolsa plástica 2kg", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1.25 },
+            { "Código": "BOL-002", "Nombre": "Bolsa grande 50u", "Rol del material": "Empaque intermedio (bolsa grande)", "Costo tramo 1 (USD)": 3.5 },
+            { "Código": "CAJ-001", "Nombre": "Caja corrugada master", "Rol del material": "Material de paletización", "Costo tramo 1 (USD)": 2, "Tipo de material": "CAJA" },
         ])
 
         const result = await packagingService.bulkImportPackagings(buffer)
 
         expect(result).toHaveLength(3)
         expect(mockBulkCreate).toHaveBeenCalledWith([
-            { code: "BOL-001", displayName: "Bolsa plástica 2kg", packagingRole: "unit", unitCost: 1.25, classification: "specific", displayNameEn: null, materialType: "INDIVIDUAL" },
-            { code: "BOL-002", displayName: "Bolsa grande 50u", packagingRole: "intermediate", unitCost: 3.5, classification: "specific", displayNameEn: null, materialType: "INTERMEDIO" },
-            { code: "CAJ-001", displayName: "Caja corrugada master", packagingRole: "pallet", unitCost: 2, classification: "specific", displayNameEn: null, materialType: "CAJA", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 },
+            { code: "BOL-001", displayName: "Bolsa plástica 2kg", packagingRole: "unit", unitCost: 1.25, classification: "specific", displayNameEn: "Bolsa plástica 2kg", materialType: "INDIVIDUAL" },
+            { code: "BOL-002", displayName: "Bolsa grande 50u", packagingRole: "intermediate", unitCost: 3.5, classification: "specific", displayNameEn: "Bolsa grande 50u", materialType: "INTERMEDIO" },
+            { code: "CAJ-001", displayName: "Caja corrugada master", packagingRole: "pallet", unitCost: 2, classification: "specific", displayNameEn: "Caja corrugada master", materialType: "CAJA", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 },
         ])
     })
 
-    it("acepta la key interna en inglés como alternativa al label en español (\"pallet\" en vez de \"Material de paletización\")", async () => {
-        const buffer = await buildWorkbookBuffer([...HEADERS, "Tipo de material"], [
-            { "Código": "PAR-001", "Nombre": "Parales", "Rol del material": "pallet", "Costo por unidad (USD)": 1, "Tipo de material": "OTRO" },
+    it.each(["pallet", "unit", "Empaque intermedio"])("rechaza el rol \"%s\" que no está en la lista de la plantilla", async role => {
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "PAR-001", "Nombre": "Parales", "Rol del material": role, "Costo tramo 1 (USD)": 1, "Tipo de material": "OTRO" },
         ])
 
-        const result = await packagingService.bulkImportPackagings(buffer)
-
-        expect(result).toHaveLength(1)
+        await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({
+            rowIssues: [expect.objectContaining({ field: "packagingRole", key: "errors.bulk_import_unknown_role" })]
+        })
     })
 
-    it("tolera variaciones de encabezado (mayúsculas, alias corto \"Rol\", sin acentos) sin perder columnas", async () => {
-        const buffer = await buildWorkbookBuffer(["CODIGO", "NOMBRE", "rol", "costo por unidad"], [
-            { "CODIGO": "BOL-999", "NOMBRE": "Bolsa test", "rol": "unit", "costo por unidad": 5 },
-        ])
+    it("rechaza encabezados de plantillas anteriores como columnas faltantes", async () => {
+        const workbook = new ExcelJS.Workbook()
+        const sheet = workbook.addWorksheet("Empaques")
+        sheet.addRow(["Código", "Nombre", "Rol del material", "Costo por unidad (USD)"])
+        sheet.addRow(["BOL-999", "Bolsa test", "Empaque individual", 5])
 
-        const result = await packagingService.bulkImportPackagings(buffer)
+        await expect(packagingService.bulkImportPackagings(Buffer.from(await workbook.xlsx.writeBuffer()))).rejects.toMatchObject({ key: "errors.bulk_import_missing_columns" })
+        expect(mockBulkCreate).not.toHaveBeenCalled()
+    })
 
-        expect(result).toHaveLength(1)
-        expect(mockBulkCreate).toHaveBeenCalledWith([
-            { code: "BOL-999", displayName: "Bolsa test", packagingRole: "unit", unitCost: 5, classification: "specific", displayNameEn: null, materialType: "INDIVIDUAL" },
-        ])
+    it("rechaza un archivo sin la hoja Empaques, aunque traiga los encabezados correctos", async () => {
+        const buffer = await buildPackagingImportWorkbook([{ "Código": "BOL-001", "Nombre": "Bolsa", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1 }], { sheetName: "Hoja1" })
+
+        await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({ key: "errors.packaging_import_sheet_missing", params: { sheet: "Empaques" } })
+        expect(mockBulkCreate).not.toHaveBeenCalled()
     })
 
     it("no crea NADA si una sola fila falla validación (todo o nada) -- rechaza con BulkImportError", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Código": "BOL-001", "Nombre": "Bolsa buena", "Rol del material": "unit", "Costo por unidad (USD)": 1 },
-            { "Código": "BOL-002", "Nombre": "Bolsa sin costo", "Rol del material": "unit" }, // unitCost requerido, ver createPackagingSchema
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "BOL-001", "Nombre": "Bolsa buena", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1 },
+            { "Código": "BOL-002", "Nombre": "Bolsa sin costo", "Rol del material": "Empaque individual" }, // unitCost requerido, ver createPackagingSchema
         ])
 
         await expect(packagingService.bulkImportPackagings(buffer)).rejects.toBeInstanceOf(BulkImportError)
@@ -233,9 +220,9 @@ describe("packagingService.bulkImportPackagings", () => {
     })
 
     it("reporta el número de fila correcto (1-based, contando el encabezado) en el error", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Código": "BOL-001", "Nombre": "Bolsa buena", "Rol del material": "unit", "Costo por unidad (USD)": 1 },
-            { "Código": "BOL-002", "Nombre": "Bolsa mala", "Rol del material": "unit" }, // fila 3 del archivo (1=encabezado, 2=buena, 3=mala)
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "BOL-001", "Nombre": "Bolsa buena", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1 },
+            { "Código": "BOL-002", "Nombre": "Bolsa mala", "Rol del material": "Empaque individual" }, // fila 3 del archivo (1=encabezado, 2=buena, 3=mala)
         ])
 
         try {
@@ -248,8 +235,8 @@ describe("packagingService.bulkImportPackagings", () => {
     })
 
     it("rechaza un rol que no coincide con ningún valor permitido, con un mensaje que lista los valores válidos", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Código": "BOL-001", "Nombre": "Bolsa rara", "Rol del material": "paletizacion mal escrito", "Costo por unidad (USD)": 1 },
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "BOL-001", "Nombre": "Bolsa rara", "Rol del material": "paletizacion mal escrito", "Costo tramo 1 (USD)": 1 },
         ])
 
         await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({
@@ -258,9 +245,9 @@ describe("packagingService.bulkImportPackagings", () => {
     })
 
     it("rechaza un nombre duplicado dentro del MISMO archivo (pegado dos veces por error)", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Código": "BOL-001", "Nombre": "Bolsa repetida", "Rol del material": "unit", "Costo por unidad (USD)": 1 },
-            { "Código": "BOL-002", "Nombre": "bolsa repetida", "Rol del material": "unit", "Costo por unidad (USD)": 2 }, // mismo nombre, distinto case
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "BOL-001", "Nombre": "Bolsa repetida", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1 },
+            { "Código": "BOL-002", "Nombre": "bolsa repetida", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 2 }, // mismo nombre, distinto case
         ])
 
         await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({
@@ -269,9 +256,9 @@ describe("packagingService.bulkImportPackagings", () => {
     })
 
     it("rechaza un código duplicado dentro del MISMO archivo (sin distinguir mayúsculas)", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Código": "BOL-001", "Nombre": "Bolsa uno", "Rol del material": "unit", "Costo por unidad (USD)": 1 },
-            { "Código": "bol-001", "Nombre": "Bolsa dos", "Rol del material": "unit", "Costo por unidad (USD)": 2 },
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "BOL-001", "Nombre": "Bolsa uno", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1 },
+            { "Código": "bol-001", "Nombre": "Bolsa dos", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 2 },
         ])
 
         await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({
@@ -282,8 +269,8 @@ describe("packagingService.bulkImportPackagings", () => {
 
     it("rechaza un código que ya existe en la BD (activo o no)", async () => {
         mockPackagingFindAll.mockResolvedValue([{ code: "BOL-001" }])
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Código": "BOL-001", "Nombre": "Bolsa nueva", "Rol del material": "unit", "Costo por unidad (USD)": 1 },
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "BOL-001", "Nombre": "Bolsa nueva", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1 },
         ])
 
         await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({
@@ -293,8 +280,8 @@ describe("packagingService.bulkImportPackagings", () => {
     })
 
     it("rechaza una fila con la celda de Código vacía (columna requerida) en vez de insertarla sin código", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Nombre": "Bolsa sin código", "Rol del material": "unit", "Costo por unidad (USD)": 1 }, // sin "Código"
+        const buffer = await buildWorkbookBuffer([
+            { "Nombre": "Bolsa sin código", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1 }, // sin "Código"
         ])
 
         await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({
@@ -304,8 +291,8 @@ describe("packagingService.bulkImportPackagings", () => {
     })
 
     it("rechaza una fila con el Código de solo espacios en blanco", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Código": "   ", "Nombre": "Bolsa", "Rol del material": "unit", "Costo por unidad (USD)": 1 },
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "   ", "Nombre": "Bolsa", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1 },
         ])
 
         await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({
@@ -315,8 +302,8 @@ describe("packagingService.bulkImportPackagings", () => {
     })
 
     it("acepta un código sin formato de texto (Excel lo entrega como number, no debe romper la validación de string)", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Código": 12345, "Nombre": "Bolsa", "Rol del material": "unit", "Costo por unidad (USD)": 1 },
+        const buffer = await buildWorkbookBuffer([
+            { "Código": 12345, "Nombre": "Bolsa", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1 },
         ])
 
         await packagingService.bulkImportPackagings(buffer)
@@ -327,8 +314,8 @@ describe("packagingService.bulkImportPackagings", () => {
     })
 
     it("ignora filas completamente vacías (huecos que deja Excel) sin tratarlas como error", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Código": "BOL-001", "Nombre": "Bolsa buena", "Rol del material": "unit", "Costo por unidad (USD)": 1 },
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "BOL-001", "Nombre": "Bolsa buena", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": 1 },
             {},
         ])
 
@@ -337,24 +324,24 @@ describe("packagingService.bulkImportPackagings", () => {
         expect(result).toHaveLength(1)
     })
 
-    it("rechaza el archivo si le falta una columna requerida (ej. no trae \"Costo por unidad\")", async () => {
-        const buffer = await buildWorkbookBuffer(["Código", "Nombre", "Rol del material"], [
-            { "Código": "BOL-001", "Nombre": "Bolsa", "Rol del material": "unit" },
-        ])
+    it("rechaza el archivo si le falta una columna de la plantilla (ej. no trae \"Costo tramo 1 (USD)\")", async () => {
+        const buffer = await buildPackagingImportWorkbook([
+            { "Código": "BOL-001", "Nombre": "Bolsa", "Rol del material": "Empaque individual" },
+        ], { omit: ["Costo tramo 1 (USD)"] })
 
-        await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({ key: "errors.bulk_import_missing_columns" })
+        await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({ key: "errors.bulk_import_missing_columns", params: { columns: "Costo tramo 1 (USD)" } })
         expect(mockBulkCreate).not.toHaveBeenCalled()
     })
 
     it("rechaza un archivo sin filas de datos (solo encabezado)", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [])
+        const buffer = await buildWorkbookBuffer([])
 
         await expect(packagingService.bulkImportPackagings(buffer)).rejects.toMatchObject({ key: "errors.bulk_import_empty_file" })
     })
 
     it("no confía en el costo mandado como texto con espacios -- lo convierte a número antes de validar", async () => {
-        const buffer = await buildWorkbookBuffer(HEADERS, [
-            { "Código": "BOL-001", "Nombre": "Bolsa", "Rol del material": "unit", "Costo por unidad (USD)": "2.50" },
+        const buffer = await buildWorkbookBuffer([
+            { "Código": "BOL-001", "Nombre": "Bolsa", "Rol del material": "Empaque individual", "Costo tramo 1 (USD)": "2.50" },
         ])
 
         const result = await packagingService.bulkImportPackagings(buffer)
@@ -375,22 +362,27 @@ describe("packagingService.buildPackagingImportTemplate", () => {
 
         const workbook = new ExcelJS.Workbook()
         await workbook.xlsx.load(templateBuffer as any)
-        expect(workbook.worksheets.map(sheet => sheet.name)).toEqual(["Empaques", "Valores permitidos"])
-        const classification = workbook.getWorksheet("Empaques")!.getCell("A2")
-        expect(classification.value).toBe("Específico de cliente")
-        expect(classification.dataValidation.formulae).toEqual(['"Específico de cliente,Genérico"'])
+        expect(workbook.worksheets.map(sheet => sheet.name)).toEqual(["Instrucciones", "Empaques", "Ejemplos"])
         const sheet = workbook.getWorksheet("Empaques")!
-        expect(sheet.getRow(1).values).not.toContain("FORMA DE CONSUMO")
-        expect(sheet.getRow(1).values).not.toContain("CANTIDAD DE CONSUMO")
-        expect(sheet.getCell("G7").value).toBe("STRETCH")
+        const examples = workbook.getWorksheet("Ejemplos")!
+        // La hoja que se importa llega vacía: los ejemplos viven aparte para no importarlos por descuido.
+        expect(sheet.actualRowCount).toBe(1)
+        expect(sheet.getRow(1).values).toEqual(examples.getRow(1).values)
+        const headers = (sheet.getRow(1).values as unknown[]).slice(1)
+        expect(headers.slice(0, 6)).toEqual(["Clasificación", "Código", "Nombre", "Nombre (Inglés)", "Rol del material", "Tipo de material"])
+        expect(headers.indexOf("Costo tramo 1 (USD)")).toBe(headers.indexOf("Límite tramo 1") - 1)
+        expect(examples.getCell("A2").value).toBe("Específico de cliente")
 
-        // Las filas de ejemplo de la plantilla deben, a su vez, pasar la validación real del
-        // importador -- si algún día se desalinean los ejemplos con el schema, este test lo agarra.
-        const result = await packagingService.bulkImportPackagings(templateBuffer)
+        // Las filas de ejemplo, copiadas a la hoja Empaques, deben pasar la validación real del importador:
+        // si algún día se desalinean los ejemplos con el schema, este test lo agarra.
+        examples.eachRow((row, rowNumber) => { if (rowNumber > 1) sheet.getRow(rowNumber).values = row.values })
+        const filledBuffer = Buffer.from(await workbook.xlsx.writeBuffer())
+        const result = await packagingService.bulkImportPackagings(filledBuffer)
         expect(result.length).toBeGreaterThan(0)
         expect(mockBulkCreate.mock.calls[0][0]).toEqual(expect.arrayContaining([
             expect.objectContaining({ code: "CAJ-001", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 }),
             expect.objectContaining({ code: "STR-001", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 93.3 }),
+            expect.objectContaining({ code: "ETQ-001", materialType: "OTRO", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 }),
             expect.objectContaining({ classification: "generic", code: "GEN-IND-0001" }),
         ]))
     })
@@ -479,8 +471,8 @@ describe("packaging catalog consumption import and update", () => {
         mockBulkCreate.mockImplementation(async values => values)
     })
     it("stores the type of every pallet row and takes the fixed consumption from it; OTRO has none", async () => {
-        const buffer = await buildWorkbookBuffer([...HEADERS, "Tipo de material"], ["CAJA", "ESQUINERO", "TARIMA", "STRETCH", "OTRO"].map((type, index) => ({
-            "Código": `MP-${index}`, "Nombre": `Material ${index}`, "Rol del material": "pallet", "Costo por unidad (USD)": 1, "Tipo de material": type,
+        const buffer = await buildWorkbookBuffer(["CAJA", "ESQUINERO", "TARIMA", "STRETCH", "OTRO"].map((type, index) => ({
+            "Código": `MP-${index}`, "Nombre": `Material ${index}`, "Rol del material": "Material de paletización", "Costo tramo 1 (USD)": 1, "Tipo de material": type,
         })))
         await packagingService.bulkImportPackagings(buffer)
         expect(mockBulkCreate.mock.calls[0][0].map((row: Record<string, unknown>) => [row.materialType, row.defaultQuantityBasis, row.defaultQuantityValue])).toEqual([
@@ -488,8 +480,8 @@ describe("packaging catalog consumption import and update", () => {
         ])
     })
     it.each([undefined, "INDIVIDUAL", "UNKNOWN"])("rejects a pallet row without a valid pallet type (%s) without writes", async type => {
-        const buffer = await buildWorkbookBuffer([...HEADERS, "Tipo de material"], [{
-            "Código": "MP-X", "Nombre": "Sin tipo", "Rol del material": "pallet", "Costo por unidad (USD)": 1, "Tipo de material": type,
+        const buffer = await buildWorkbookBuffer([{
+            "Código": "MP-X", "Nombre": "Sin tipo", "Rol del material": "Material de paletización", "Costo tramo 1 (USD)": 1, "Tipo de material": type,
         }])
         const error = await packagingService.bulkImportPackagings(buffer).catch(cause => cause)
         expect(error).toBeInstanceOf(BulkImportError)

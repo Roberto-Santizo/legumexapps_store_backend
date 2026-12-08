@@ -349,7 +349,7 @@
     "catalog_quote_changed": "El catálogo o los precios cambiaron. Revisa una nueva cotización.",
     "packaging_generic_not_available": "Los materiales genéricos todavía no están disponibles para configuraciones de cotización.",
     "packaging_associations_protected": "No se puede cambiar la clasificación o el nivel de un material con asociaciones existentes.",
-    "packaging_english_name_required": "El nombre en inglés es obligatorio cuando el archivo incluye esa columna.",
+    "packaging_english_name_required": "El nombre en inglés es obligatorio.",
     "raw_material_transformation_codes_must_differ": "El código de la materia prima procesada debe ser distinto del código sin procesar.",
     "raw_material_transformation_pounds_per_unit_required": "El concepto \"{{concept}}\" se ingresó por unidad o por lote: indique cuántas libras procesadas cubre.",
     "raw_material_transformation_pounds_per_unit_not_allowed": "El concepto \"{{concept}}\" está por libra: no debe indicar libras por unidad.",
@@ -446,7 +446,9 @@
     "production_import_routeExists": "Ya existe la ruta «{{name}}» de {{source}} a {{output}}. Edítela en Parámetros de producción.",
     "production_import_outputManaged": "La materia prima {{code}} ya tiene una transformación. Edítela en Transformación de MP.",
     "production_import_rateRequired": "No hay tipo de cambio configurado. Configúrelo en Parámetros de producción antes de cargar rutas.",
-    "production_import_changed": "El archivo o el catálogo cambió desde la validación. Valide de nuevo antes de confirmar."
+    "production_import_changed": "El archivo o el catálogo cambió desde la validación. Valide de nuevo antes de confirmar.",
+    "bulk_import_unknown_value": "\"{{value}}\" no es válido en la columna {{column}}. Usa uno de estos valores: {{validValues}}.",
+    "packaging_import_sheet_missing": "El archivo no tiene la hoja \"{{sheet}}\". Descarga la plantilla actual y llena esa hoja sin cambiarle el nombre."
   },
   "quoteReview": {
     "email": {

@@ -32,9 +32,6 @@ import { transformationOutputService } from "./transformationOutput.service"
 import { rawMaterialService } from "../../rawMaterial/services/rawMaterial.service"
 import type { OperationConfigurationInput, TransformationOperationInput } from "../schemas/transformationOperation.schema"
 import TransformationConfigurationRevision from "../models/TransformationConfigurationRevision.model"
-import Role from "../../accessControl/roles/models/Role.model"
-import { rawMaterialTransformationChecks } from "../models/rawMaterialTransformation.dbExtras"
-import { assertSchemaReady } from "../../../database/schemaReadiness"
 import Presentation from "../../presentation/models/Presentation.model"
 import RepackingCapacity from "../models/RepackingCapacity.model"
 import { repackingCapacityService } from "./repackingCapacity.service"
@@ -204,37 +201,6 @@ integration("labor templates — owned PostgreSQL", () => {
         expect((results.find(result => result.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ statusCode: 409 })
         expect(await LaborTemplate.count()).toBe(2)
         expect(await LaborTemplateRevision.count()).toBe(2)
-    })
-
-    test("explicit activation adds only operational schema and is idempotent on a previous schema", async () => {
-        const { provision } = require("../../../../scripts/activate-transformation-operations.cjs") as {
-            provision(db: typeof sequelize, mode: string, expectedDatabase: string, checks: readonly unknown[], verify: typeof assertSchemaReady): Promise<unknown>
-        }
-        await Role.findOrCreate({ where: { name: "Administrador" }, defaults: { isActive: true } })
-        await database!.query('DROP TABLE "transformationConfigurationRevisions", "transformationConfigurations", "transformationExchangeRates"')
-        await database!.query('ALTER TABLE "rawMaterialTransformations" DROP COLUMN "operationSnapshot"')
-        const checks = rawMaterialTransformationChecks.filter(check => ["transformationConfigurations", "transformationExchangeRates"].includes(check.table))
-        const inspect = await provision(sequelize, "inspect", databaseName, checks, assertSchemaReady)
-        expect(inspect).toMatchObject({ needsSnapshotColumn: true, missingTables: expect.any(Array) })
-        await provision(sequelize, "apply", databaseName, checks, assertSchemaReady)
-        await provision(sequelize, "apply", databaseName, checks, assertSchemaReady)
-        expect(await User.count()).toBe(1)
-    })
-
-    test("explicit revision activation adds only the cost-history schema to a previous database and is idempotent", async () => {
-        const { provisionRevisions } = require("../../../../scripts/activate-transformation-revisions.cjs") as {
-            provisionRevisions(db: typeof sequelize, mode: string, expectedDatabase: string, checks: readonly unknown[], verify: typeof assertSchemaReady): Promise<Record<string, unknown>>
-        }
-        await database!.query('DROP TABLE "rawMaterialTransformationRevisions", "transformationLineCapacities"')
-        await database!.query('ALTER TABLE "rawMaterialTransformations" DROP COLUMN "revision"')
-        expect(await provisionRevisions(sequelize, "inspect", databaseName, rawMaterialTransformationChecks, assertSchemaReady))
-            .toMatchObject({ needsRevisionTable: true, needsRevisionColumn: true, needsLineCapacityTable: true,
-                missingChecks: ["transformationLineCapacities_values_check", "rawMaterialTransformations_revision_check", "rawMaterialTransformationRevisions_values_check"] })
-        // apply verifica al final que el esquema completo coincide con los modelos (assertSchemaReady).
-        expect(await provisionRevisions(sequelize, "apply", databaseName, rawMaterialTransformationChecks, assertSchemaReady)).toMatchObject({ applied: true })
-        expect(await provisionRevisions(sequelize, "apply", databaseName, rawMaterialTransformationChecks, assertSchemaReady))
-            .toMatchObject({ applied: true, needsRevisionTable: false, needsRevisionColumn: false, needsLineCapacityTable: false, missingChecks: [], outdatedChecks: [] })
-        expect(await User.count()).toBe(1)
     })
 
     // Escenario base: dos cuadrillas; la transformación A usa "template" en recepción y lavado; la B

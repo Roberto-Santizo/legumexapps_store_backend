@@ -610,11 +610,11 @@
       "sheets": "Una fila por variante en Productos y Variantes; una fila por material en Materiales de Empaque. SKU conecta las hojas.",
       "references": "Solo altas: SKU debe ser nuevo y estar en la primera hoja. Código MP, presentación, cliente y subcategoría deben existir y estar activos; categoría es obligatoria y la subcategoría debe pertenecer a ella. Los productos importados se crean como no orgánicos. La columna Orgánico de plantillas anteriores se ignora. Para registrar un producto orgánico, usa la creación o edición individual.",
       "groups": "Grupos de producto agrupan variantes; repita sus datos de forma consistente. Grupo de opciones debe existir: con grupo exige SI/NO y exactamente un SI por SKU/grupo; fijo deja grupo y predeterminado vacíos.",
-      "rules": "INDIVIDUAL usa POR UNIDAD y cantidad positiva; vacía = 1. Permite varias etiquetas por unidad. CAJA=1 por caja; ESQUINERO=4 por pallet; TARIMA=1 por pallet; STRETCH=93.3 por pallet: forma/cantidad vacías o iguales a la regla fija.",
-      "other": "OTRO PALETIZACIÓN exige POR CAJA/POR PALLET y cantidad positiva con máximo dos decimales.",
-      "intermediate": "INTERMEDIO requiere Unidades por empaque intermedio en la variante; forma/cantidad vacías. Se conserva su cálculo actual.",
+      "rules": "El nivel y el tipo de cada material salen de su CÓDIGO MP (¿Para qué se usa este material?); no hay columna de tipo. Empaque individual: POR UNIDAD y cantidad positiva; vacía = 1; permite varias etiquetas por unidad. Paletización (caja, esquinero, tarima, stretch): deje forma/cantidad vacías y se usa el consumo del catálogo.",
+      "other": "Material de paletización tipo OTRO: escriba POR CAJA/POR PALLET y cantidad positiva con máximo dos decimales, salvo que el catálogo ya tenga su consumo.",
+      "intermediate": "Empaque intermedio: requiere Unidades por empaque intermedio en la variante; forma/cantidad vacías. Se conserva su cálculo actual.",
       "compatibility": "La segunda hoja es opcional; archivos antiguos de una hoja siguen funcionando. Máximo 5 MB, 5000 variantes y 1000 materiales. No use fórmulas.",
-      "catalog": "Solo materiales específicos; no se crean materiales ni grupos ni se cambian defaults del catálogo. Las reglas fijas deben coincidir con el catálogo. OTRO PALETIZACIÓN permite una regla explícita propia si el material es OTRO. Todas las alternativas pallet de un grupo tienen igual consumo.",
+      "catalog": "Solo materiales específicos; no se crean materiales ni grupos ni se cambian defaults del catálogo. Las reglas fijas deben coincidir con el catálogo. Solo un material OTRO admite una regla explícita propia. Plantillas anteriores con TIPO DE MATERIAL siguen funcionando. Todas las alternativas pallet de un grupo tienen igual consumo.",
       "after": "Valide ambas hojas y revise el preview antes de confirmar. Todo se crea en una transacción; cualquier error cancela todo. Imágenes, recetas e ingredientes se configuran después."
     }
   }

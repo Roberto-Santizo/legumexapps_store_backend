@@ -610,11 +610,11 @@
       "sheets": "One row per variant in Productos y Variantes; one row per material in Materiales de Empaque. SKU links the sheets.",
       "references": "Creates only: SKU must be new and present in sheet one. Packaging code, presentation, client and subcategory must exist and be active; category is required and the subcategory must belong to it. Imported products are created as non-organic. The Organic column in older templates is ignored. Use individual creation or editing to register an organic product.",
       "groups": "Product group links variants; repeat product fields consistently. Option group must exist: grouped materials require YES/NO and exactly one YES per SKU/group; fixed materials leave group and default blank.",
-      "rules": "INDIVIDUAL uses POR UNIDAD and a positive quantity; blank = 1. Multiple labels per unit are supported. CAJA=1 per box; ESQUINERO=4 per pallet; TARIMA=1 per pallet; STRETCH=93.3 per pallet: basis/quantity blank or matching the fixed rule.",
-      "other": "OTRO PALETIZACIÓN requires POR CAJA/POR PALLET and a positive quantity with at most two decimal places.",
-      "intermediate": "INTERMEDIO requires units per intermediate package on the variant; basis/quantity blank. Existing calculation is preserved.",
+      "rules": "Each material's level and type come from its packaging code (what the material is used for); there is no type column. Unit packaging: POR UNIDAD and a positive quantity; blank = 1; multiple labels per unit are supported. Pallet materials (box, corner, pallet, stretch): leave basis/quantity blank and the catalog consumption is used.",
+      "other": "OTHER pallet material: enter POR CAJA/POR PALLET and a positive quantity with at most two decimal places, unless the catalog already has its consumption.",
+      "intermediate": "Intermediate packaging requires units per intermediate package on the variant; basis/quantity blank. Existing calculation is preserved.",
       "compatibility": "Sheet two is optional; legacy single-sheet files still work. Maximum 5 MB, 5000 variants and 1000 materials. Do not use formulas.",
-      "catalog": "Specific materials only; materials/groups are not created and catalog defaults are not changed. Fixed rules must match the catalog. OTRO PALETIZACIÓN allows its own explicit rule when the material is OTHER. Pallet alternatives in a group share consumption.",
+      "catalog": "Specific materials only; materials/groups are not created and catalog defaults are not changed. Fixed rules must match the catalog. Only an OTHER material allows its own explicit rule. Older templates with TIPO DE MATERIAL still work. Pallet alternatives in a group share consumption.",
       "after": "Validate both sheets and review preview before confirmation. Everything is created in one transaction; any error cancels everything. Configure images, recipes and ingredients afterward."
     }
   }

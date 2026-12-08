@@ -137,7 +137,7 @@ export async function buildPackagingAssociationPlan(parsed: ParsedPackagingRow[]
         const packaging = packagingMatches.length === 1 ? packagingMatches[0] : undefined
         const group = row.group ? groups.find(value => value.nameKey === optionGroupKey(row.group)) : null
         const preview: PackagingImportPreviewRow = { row: row.row, skuCode: row.skuCode, packagingCode: row.packagingCode,
-            ...(row.materialType ? { materialType: row.materialType } : {}), materialName: packaging?.displayName ?? row.materialName,
+            ...(row.materialType ? { materialType: row.materialType } : initial && packaging?.materialType ? { materialType: packaging.materialType === "OTRO" ? "OTRO PALETIZACIÓN" : packaging.materialType } : {}), materialName: packaging?.displayName ?? row.materialName,
             ...(packaging?.displayNameEn?.trim() ? { materialNameEn: packaging.displayNameEn } : {}), level: packaging?.packagingRole ?? null,
             group: group?.displayName ?? (row.group || null), isDefault: row.isDefault, quantityBasis: row.quantityBasis || null,
             quantity: row.quantity, unitCost: packaging?.unitCost == null ? null : Number(packaging.unitCost), action: "new", previous: null,
@@ -161,12 +161,14 @@ export async function buildPackagingAssociationPlan(parsed: ParsedPackagingRow[]
         if (variant && variant.usesPalletKit !== false && packaging?.packagingRole === "pallet" && isPalletKitType(packaging.materialType)) error("packagingCode", "pallet_kit_type", { code: packaging.code })
         const level = packaging?.packagingRole as Level | undefined
         if (row.expectedRole && packaging && level !== row.expectedRole) error("materialType", "type_role", { type: row.materialType, role: level })
-        const hasExplicitOtherRule = row.legacyRule && row.materialType === "OTRO PALETIZACIÓN" && packaging?.materialType === "OTRO"
-        if (initial && packaging?.packagingRole === "pallet" && !hasExplicitOtherRule && (packaging.defaultQuantityBasis != null || packaging.defaultQuantityValue != null)) {
+        // Sin TIPO DE MATERIAL, el catálogo decide: OTRO admite su propia regla; los tipos fijos no se sobrescriben.
+        const hasExplicitOtherRule = row.legacyRule && (!row.materialType || row.materialType === "OTRO PALETIZACIÓN") && packaging?.materialType === "OTRO"
+        if (initial && row.legacyRule && packaging?.packagingRole === "pallet" && !hasExplicitOtherRule && (packaging.defaultQuantityBasis != null || packaging.defaultQuantityValue != null)) {
+            const field = row.materialType ? "materialType" : "quantity"
             try {
                 const defaults = resolvePalletConsumptionRule(packaging)
-                if (defaults.quantityBasis !== row.quantityBasis || defaults.quantityValue !== row.quantity) error("materialType", "catalog_conflict", { code: packaging.code })
-            } catch { error("materialType", "catalog_conflict", { code: packaging.code }) }
+                if (defaults.quantityBasis !== row.quantityBasis || defaults.quantityValue !== row.quantity) error(field, "catalog_conflict", { code: packaging.code })
+            } catch { error(field, "catalog_conflict", { code: packaging.code }) }
         }
         let values: Values | null = null
         let existing: Association | undefined

@@ -2,14 +2,16 @@ import type { ParsedWorksheet } from "../../../shared/utils/parsedWorkbook"
 import { AppError, RowIssue } from "../../../shared/errors/AppError"
 import { isImportRowBlank, mapImportHeaders, normalizeImportText, readImportCell } from "../../../shared/utils/excelImport.util"
 import { MAX_PRODUCT_PACKAGING_IMPORT_ROWS } from "../constants/productPackagingImport.constant"
-import { INITIAL_PACKAGING_COLUMNS as columns, INITIAL_MATERIAL_TYPES as types } from "../constants/initialPackagingImport.constant"
+import { INITIAL_PACKAGING_COLUMNS as required, INITIAL_PACKAGING_LEGACY_COLUMNS as legacy, INITIAL_MATERIAL_TYPES as types } from "../constants/initialPackagingImport.constant"
 import type { ParsedPackagingRow } from "./productPackagingImport.service"
+
+const columns = { ...required, ...legacy }
 
 export function parseInitialPackagingSheet(sheet?: ParsedWorksheet): ParsedPackagingRow[] {
     if (!sheet) return []
     const mapped = mapImportHeaders(sheet.getRow(1), columns)
-    const missing = Object.keys(columns).filter(key => !mapped.has(key as keyof typeof columns))
-    if (missing.length) throw new AppError(422, "errors.bulk_import_missing_columns", { columns: missing.map(key => columns[key as keyof typeof columns].header).join(", ") })
+    const missing = Object.keys(required).filter(key => !mapped.has(key as keyof typeof columns))
+    if (missing.length) throw new AppError(422, "errors.bulk_import_missing_columns", { columns: missing.map(key => required[key as keyof typeof required].header).join(", ") })
     const recognized = new Set<string>()
     sheet.getRow(1).eachCell(cell => {
         const header = normalizeImportText(String(cell.value ?? ""))
@@ -29,9 +31,6 @@ export function parseInitialPackagingSheet(sheet?: ParsedWorksheet): ParsedPacka
         })
         if (!issues.length && isImportRowBlank(row, mapped)) continue
         const text = (key: keyof typeof columns) => String(readImportCell(row, mapped.get(key)) ?? "").trim()
-        const type = Object.keys(types).find(key => normalizeImportText(key) === normalizeImportText(text("materialType"))) as keyof typeof types | undefined
-        const rule = type ? types[type] : undefined
-        if (!rule) error("materialType", "unknown_type")
         const defaultText = normalizeImportText(text("isDefault"))
         if (defaultText && !["si", "yes", "no"].includes(defaultText)) error("isDefault", "boolean")
         const rawQuantity = text("quantity")
@@ -41,6 +40,17 @@ export function parseInitialPackagingSheet(sheet?: ParsedWorksheet): ParsedPacka
         const rawBasis = text("basis")
         const basis = rawBasis ? forms[normalizeImportText(rawBasis)] : ""
         if (rawBasis && !basis) error("basis", "friendly_basis")
+        const base = { row: number, skuCode: text("skuCode"), packagingCode: text("packagingCode"), materialName: "", unitCost: null,
+            group: text("group"), isDefault: ["si", "yes"].includes(defaultText), defaultSpecified: !!defaultText }
+        const rawType = text("materialType")
+        if (!rawType) {
+            // Sin tipo: nivel y consumo salen del catálogo del material; forma/cantidad solo si se quieren declarar.
+            rows.push({ ...base, legacyRule: !!(rawBasis || rawQuantity), quantityBasis: basis ?? "", quantity, issues })
+            continue
+        }
+        const type = Object.keys(types).find(key => normalizeImportText(key) === normalizeImportText(rawType)) as keyof typeof types | undefined
+        const rule = type ? types[type] : undefined
+        if (!rule) error("materialType", "unknown_type")
         const other = type === "OTRO PALETIZACIÓN"
         const individual = type === "INDIVIDUAL"
         if (individual && rawBasis && basis !== "per_unit") error("basis", "type_rule")
@@ -49,9 +59,7 @@ export function parseInitialPackagingSheet(sheet?: ParsedWorksheet): ParsedPacka
             if (rawQuantity && quantity !== rule.quantity) error("quantity", "type_rule")
         }
         if (other && (!rawBasis || !rawQuantity)) error("quantity", "other_rule_required")
-        rows.push({ row: number, skuCode: text("skuCode"), packagingCode: text("packagingCode"), materialName: "", unitCost: null,
-            materialType: type ?? text("materialType"), expectedRole: rule?.role,
-            group: text("group"), isDefault: ["si", "yes"].includes(defaultText), defaultSpecified: !!defaultText,
+        rows.push({ ...base, materialType: type ?? rawType, expectedRole: rule?.role,
             legacyRule: true, quantityBasis: individual ? "per_unit" : other ? basis ?? "" : rule?.basis ?? "",
             quantity: individual ? quantity ?? 1 : other ? quantity : rule?.quantity ?? null, issues })
     }

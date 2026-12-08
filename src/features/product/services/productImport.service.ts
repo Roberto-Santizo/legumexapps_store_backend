@@ -7,11 +7,7 @@ import { buildPackagingAssociationPlan, writePackagingAssociationPlan } from "./
 import { parseInitialPackagingSheet } from "./initialPackagingImport.service"
 import PackagingGroup from "../../packagingGroup/models/PackagingGroup.model"
 import { MAX_PRODUCT_PACKAGING_IMPORT_ROWS } from "../constants/productPackagingImport.constant"
-import { INITIAL_PRODUCT_SHEET, INITIAL_PACKAGING_SHEET, INITIAL_PACKAGING_COLUMNS, INITIAL_MATERIAL_TYPES } from "../constants/initialPackagingImport.constant"
-import { isPalletKitType } from "../../packaging/constants/packagingMaterialType.constant"
-
-// New SKUs use the pallet kit, so its types are not offered for their own packaging rows.
-const SKU_MATERIAL_TYPES = Object.keys(INITIAL_MATERIAL_TYPES).filter(type => !isPalletKitType(type))
+import { INITIAL_PRODUCT_SHEET, INITIAL_PACKAGING_SHEET, INITIAL_PACKAGING_COLUMNS } from "../constants/initialPackagingImport.constant"
 import ExcelJS from "exceljs"
 import sequelize from "../../../database/connection"
 import Product from "../models/Product.model"
@@ -383,7 +379,9 @@ async function buildProductImportTemplate(instructions: string[] = []): Promise<
     for (const line of instructions) help.addRow({ help: line })
     help.addRow({ help: "Productos y Variantes: ASIAN-1 | AB-816 | Bolsa 16 oz | 60 | 8 | 6 | Vegetales | Congelados | Walmart | Asian Blend | Asian Blend | [vacío]" })
     help.addRow({ help: "Los SKU nuevos usan el kit de paletizado: TARIMA, ESQUINERO y STRETCH se suman solos por pallet, no los agregues aquí." })
-    for (const type of SKU_MATERIAL_TYPES) help.addRow({ help: `Materiales de Empaque: AB-816 | CODIGO-MP-REAL | ${type} | [grupo real o vacío] | [SI/NO con grupo] | ${type === "OTRO PALETIZACIÓN" ? "POR PALLET | 2.5" : "[vacío] | [vacío]"}` })
+    help.addRow({ help: "Materiales de Empaque: el nivel y el tipo salen del material (¿Para qué se usa este material?) según su CÓDIGO MP; no se escriben aquí." })
+    help.addRow({ help: "Materiales de Empaque: AB-816 | CODIGO-MP-REAL | [grupo real o vacío] | [SI/NO con grupo] | [vacío] | [vacío]" })
+    help.addRow({ help: "Materiales de Empaque (material OTRO de paletización): AB-816 | CODIGO-MP-OTRO | [vacío] | [vacío] | POR PALLET | 2.5" })
     const [categories, subCategories] = await Promise.all([
         Category.findAll({ where: { isActive: true }, order: [["displayName", "ASC"]] }),
         SubCategory.findAll({ where: { isActive: true }, order: [["displayName", "ASC"]] }),
@@ -421,10 +419,10 @@ async function buildProductImportTemplate(instructions: string[] = []): Promise<
     for (const group of groups) help.addRow({ help: group.displayName })
     if (groups.length) workbook.definedNames.add(`'INSTRUCCIONES'!$A$${firstGroupRow}:$A$${firstGroupRow + groups.length - 1}`, "InitialPackagingGroups")
     const lastMaterialRow = MAX_PRODUCT_PACKAGING_IMPORT_ROWS + 1
-    addImportValidation(materials, `C2:C${lastMaterialRow}`, { type: "list", allowBlank: false, formulae: [`"${SKU_MATERIAL_TYPES.join(",")}"`] })
-    addImportValidation(materials, `E2:E${lastMaterialRow}`, { type: "list", allowBlank: true, formulae: ['"SI,NO"'] })
-    addImportValidation(materials, `F2:F${lastMaterialRow}`, { type: "list", allowBlank: true, formulae: ['"POR UNIDAD,POR CAJA,POR PALLET"'] })
-    if (groups.length) addImportValidation(materials, `D2:D${lastMaterialRow}`, { type: "list", allowBlank: true, formulae: ["InitialPackagingGroups"] })
+    const letter = (key: keyof typeof INITIAL_PACKAGING_COLUMNS) => materials.getColumn(key).letter
+    addImportValidation(materials, `${letter("isDefault")}2:${letter("isDefault")}${lastMaterialRow}`, { type: "list", allowBlank: true, formulae: ['"SI,NO"'] })
+    addImportValidation(materials, `${letter("basis")}2:${letter("basis")}${lastMaterialRow}`, { type: "list", allowBlank: true, formulae: ['"POR UNIDAD,POR CAJA,POR PALLET"'] })
+    if (groups.length) addImportValidation(materials, `${letter("group")}2:${letter("group")}${lastMaterialRow}`, { type: "list", allowBlank: true, formulae: ["InitialPackagingGroups"] })
     return writeWorkbookToBuffer(workbook)
 }
 

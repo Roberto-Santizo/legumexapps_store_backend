@@ -448,7 +448,12 @@
     "production_import_rateRequired": "No exchange rate is configured. Set it in Production parameters before loading routes.",
     "production_import_changed": "The file or the catalog changed since validation. Validate again before confirming.",
     "bulk_import_unknown_value": "\"{{value}}\" is not valid in the {{column}} column. Use one of these values: {{validValues}}.",
-    "packaging_import_sheet_missing": "The file has no \"{{sheet}}\" sheet. Download the current template and fill in that sheet without renaming it."
+    "packaging_import_sheet_missing": "The file has no \"{{sheet}}\" sheet. Download the current template and fill in that sheet without renaming it.",
+    "packaging_cost_update_code_required": "Enter the material Code.",
+    "packaging_cost_update_unknown_code": "There is no packaging material with code \"{{code}}\". Do not change the Code in the downloaded file.",
+    "packaging_cost_update_inactive": "Material {{code}} is inactive. Activate it before updating its costs or remove the row.",
+    "packaging_cost_update_unit_cost_required": "Tier 1 cost of material {{code}} is required.",
+    "packaging_cost_update_changed": "Costs changed since the preview (another user edited them or the file is different). Review the preview again."
   },
   "quoteReview": {
     "email": {
@@ -504,7 +509,8 @@
     "permanently_deleted": "Record permanently deleted.",
     "production_route_output_saved": "Route saved and processed raw material cost updated.",
     "production_route_output_unchanged": "No changes: the route and cost were already up to date; no new version was created.",
-    "production_import_completed": "Production loaded: sources, capacities, routes and transformations saved with their cost per pound."
+    "production_import_completed": "Production loaded: sources, capacities, routes and transformations saved with their cost per pound.",
+    "packaging_costs_updated": "Costs of {{count}} packaging materials were updated."
   },
   "resources": {
     "LaborTemplate": "Labor template",

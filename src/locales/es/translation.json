@@ -448,7 +448,12 @@
     "production_import_rateRequired": "No hay tipo de cambio configurado. Configúrelo en Parámetros de producción antes de cargar rutas.",
     "production_import_changed": "El archivo o el catálogo cambió desde la validación. Valide de nuevo antes de confirmar.",
     "bulk_import_unknown_value": "\"{{value}}\" no es válido en la columna {{column}}. Usa uno de estos valores: {{validValues}}.",
-    "packaging_import_sheet_missing": "El archivo no tiene la hoja \"{{sheet}}\". Descarga la plantilla actual y llena esa hoja sin cambiarle el nombre."
+    "packaging_import_sheet_missing": "El archivo no tiene la hoja \"{{sheet}}\". Descarga la plantilla actual y llena esa hoja sin cambiarle el nombre.",
+    "packaging_cost_update_code_required": "Escribe el Código del material.",
+    "packaging_cost_update_unknown_code": "No existe un material de empaque con el código \"{{code}}\". No cambies el Código del archivo descargado.",
+    "packaging_cost_update_inactive": "El material {{code}} está inactivo. Actívalo antes de actualizar sus costos o quita la fila.",
+    "packaging_cost_update_unit_cost_required": "El Costo tramo 1 del material {{code}} es obligatorio.",
+    "packaging_cost_update_changed": "Los costos cambiaron desde la vista previa (otro usuario los editó o el archivo es otro). Vuelve a revisar la vista previa."
   },
   "quoteReview": {
     "email": {
@@ -504,7 +509,8 @@
     "permanently_deleted": "Registro eliminado definitivamente.",
     "production_route_output_saved": "Ruta guardada y costo de la materia prima procesada actualizado.",
     "production_route_output_unchanged": "Sin cambios: la ruta y el costo ya estaban al día; no se creó una versión nueva.",
-    "production_import_completed": "Producción cargada: orígenes, rendimientos, rutas y transformaciones guardados con su costo por libra."
+    "production_import_completed": "Producción cargada: orígenes, rendimientos, rutas y transformaciones guardados con su costo por libra.",
+    "packaging_costs_updated": "Se actualizaron los costos de {{count}} materiales de empaque."
   },
   "resources": {
     "LaborTemplate": "Plantilla laboral",

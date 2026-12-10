@@ -223,7 +223,7 @@
     "bulk_import_multiple_defaults_in_group": "El grupo \"{{group}}\" del SKU del producto \"{{productSku}}\" / presentación \"{{presentationLabel}}\" tiene más de una opción marcada como predeterminada -- marca solo una por grupo.",
     "bulk_import_default_without_group": "\"Predeterminado\" solo se puede marcar en una fila con \"Grupo\" -- un material sin grupo es fijo y siempre se cotiza.",
     "bulk_import_option_group_too_long": "El nombre de grupo \"{{value}}\" supera los {{max}} caracteres permitidos.",
-    "bulk_import_sku_inconsistent_fields": "El SKU del producto \"{{productSku}}\" / presentación \"{{presentationLabel}}\" tiene valores distintos de Cajas por palet/Bolsas por caja entre sus filas -- deben ser iguales en todas las filas del mismo SKU.",
+    "bulk_import_sku_inconsistent_fields": "El SKU del producto \"{{productSku}}\" / presentación \"{{presentationLabel}}\" tiene valores distintos de Cajas por palet/Unidades por caja entre sus filas -- deben ser iguales en todas las filas del mismo SKU.",
     "bulk_import_sku_presentation_already_used": "El producto \"{{productSku}}\" ya tiene un SKU para la Presentación \"{{presentationLabel}}\" -- cada Producto solo puede tener un SKU por Presentación.",
     "bulk_import_missing_file": "Debes seleccionar un archivo para importar.",
     "bulk_import_invalid_file_type": "El archivo debe ser Excel (.xlsx o .xls).",

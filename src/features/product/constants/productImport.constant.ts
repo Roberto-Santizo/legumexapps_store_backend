@@ -24,7 +24,7 @@ export const PRODUCT_IMPORT_COLUMNS: Record<ProductImportField, ImportColumnDef>
     skuCode: { header: "SKU / Número de artículo", aliases: ["sku / numero de articulo", "sku", "sku code", "codigo sku"] },
     presentationLabel: { header: "Presentación", aliases: ["presentacion", "presentation"] },
     boxesPerPallet: { header: "Cajas por palet", aliases: ["cajas por palet", "cajas por pallet"] },
-    bagsPerBox: { header: "Bolsas por caja", aliases: ["bolsas por caja", "unidades por caja"] },
+    bagsPerBox: { header: "Unidades por caja", aliases: ["unidades por caja", "bolsas por caja"] },
     unitsPerIntermediatePackage: { header: "Unidades por empaque intermedio", aliases: ["unidades por empaque intermedio"] },
     category: { header: "Categoría", aliases: ["categoria", "category"] },
     subCategory: { header: "Subcategoría", aliases: ["subcategoria", "sub categoria", "subcategory"] },

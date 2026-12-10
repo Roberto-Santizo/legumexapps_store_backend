@@ -223,7 +223,7 @@
     "bulk_import_multiple_defaults_in_group": "The \"{{group}}\" group of the SKU for product \"{{productSku}}\" / presentation \"{{presentationLabel}}\" has more than one option marked as default -- mark only one per group.",
     "bulk_import_default_without_group": "\"Default\" can only be marked on a row with a \"Group\" -- a material without a group is fixed and always quoted.",
     "bulk_import_option_group_too_long": "The group name \"{{value}}\" exceeds the {{max}}-character limit.",
-    "bulk_import_sku_inconsistent_fields": "The SKU for product \"{{productSku}}\" / presentation \"{{presentationLabel}}\" has different values for Boxes per pallet/Bags per box across its rows -- they must be the same across every row of the same SKU.",
+    "bulk_import_sku_inconsistent_fields": "The SKU for product \"{{productSku}}\" / presentation \"{{presentationLabel}}\" has different values for Boxes per pallet/Units per box across its rows -- they must be the same across every row of the same SKU.",
     "bulk_import_sku_presentation_already_used": "Product \"{{productSku}}\" already has a SKU for Presentation \"{{presentationLabel}}\" -- each Product can only have one SKU per Presentation.",
     "bulk_import_missing_file": "You must select a file to import.",
     "bulk_import_invalid_file_type": "The file must be Excel (.xlsx or .xls).",

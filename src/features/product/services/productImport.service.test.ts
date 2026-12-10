@@ -87,7 +87,7 @@ function baseRow(overrides: Partial<SheetRow> = {}): SheetRow {
         "Grupo de producto": overrides["SKU / Número de artículo"] ?? "G-1",
         "Presentación": "Bolsa 500 g",
         "Cajas por palet": 40,
-        "Bolsas por caja": 12,
+        "Unidades por caja": 12,
         "Categoría": "Frutas",
         "Subcategoría": "Jugos",
         "Cliente": "Walmart",
@@ -375,12 +375,23 @@ describe("productImportService.bulkImportProducts", () => {
     })
 
     it("acepta un archivo sin las columnas opcionales (inglés, Orgánico, Costo adicional)", async () => {
-        const headers = ["Grupo de producto", "SKU / Número de artículo", "Presentación", "Cajas por palet", "Bolsas por caja", "Categoría", "Subcategoría", "Cliente", "Nombre del producto"]
+        const headers = ["Grupo de producto", "SKU / Número de artículo", "Presentación", "Cajas por palet", "Unidades por caja", "Categoría", "Subcategoría", "Cliente", "Nombre del producto"]
         const buffer = await buildWorkbookBuffer([baseRow()], headers)
 
         const result = await productImportService.bulkImportProducts(buffer)
 
         expect(result).toEqual({ products: 1, variants: 1 })
+    })
+
+    // "Unidades por caja" sirve para bolsas y botellas; los archivos con el encabezado anterior siguen entrando.
+    it("acepta el encabezado anterior Bolsas por caja", async () => {
+        expect(PRODUCT_IMPORT_COLUMNS.bagsPerBox.header).toBe("Unidades por caja")
+        const headers = HEADERS.map(header => header === "Unidades por caja" ? "Bolsas por caja" : header)
+        const { "Unidades por caja": units, ...row } = baseRow()
+        const buffer = await buildWorkbookBuffer([{ ...row, "Bolsas por caja": units } as SheetRow], headers)
+
+        expect(await productImportService.bulkImportProducts(buffer)).toEqual({ products: 1, variants: 1 })
+        expect(ProductVariant.create).toHaveBeenCalledWith(expect.objectContaining({ bagsPerBox: 12 }), expect.anything())
     })
 })
 

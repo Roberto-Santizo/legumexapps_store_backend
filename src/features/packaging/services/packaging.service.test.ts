@@ -88,13 +88,13 @@ describe("specific packaging volume pricing import and edits", () => {
 
     const current = () => ({ id: 1, code: "V-BAG", classification: "specific", packagingRole: "unit", materialType: "INDIVIDUAL", unitCost: 0.12,
         lowVolumeMaximumQuantity: 5000,
-        mediumVolumeMinimumQuantity: 25000, mediumVolumeUnitCost: 0.1, highVolumeMinimumQuantity: 50000, highVolumeUnitCost: 0.08, update: jest.fn() })
+        mediumVolumeMaximumQuantity: 25000, mediumVolumeUnitCost: 0.1, highVolumeUnitCost: 0.08, update: jest.fn() })
 
     it("preserves stored tiers when an older client edits only the base cost", async () => {
         const packaging = current()
         mockPackagingFindOne.mockResolvedValueOnce(packaging).mockResolvedValueOnce(null)
         await packagingService.updatePackaging(1, { code: "V-BAG", packagingRole: "unit", unitCost: 0.13 })
-        expect(packaging.update).toHaveBeenCalledWith(expect.not.objectContaining({ mediumVolumeMinimumQuantity: expect.anything() }), expect.anything())
+        expect(packaging.update).toHaveBeenCalledWith(expect.not.objectContaining({ mediumVolumeMaximumQuantity: expect.anything(), mediumVolumeUnitCost: expect.anything() }), expect.anything())
         expect(packaging.mediumVolumeUnitCost).toBe(0.1)
         expect(packaging.lowVolumeMaximumQuantity).toBe(5000)
     })
@@ -113,8 +113,8 @@ describe("specific packaging volume pricing import and edits", () => {
             .rejects.toMatchObject({ key: "errors.packaging_volume_pricing_invalid" })
         expect(packaging.update).not.toHaveBeenCalled()
         mockPackagingFindOne.mockResolvedValueOnce(packaging).mockResolvedValueOnce(null)
-        await packagingService.updatePackaging(1, { code: "V-BAG", packagingRole: "unit", unitCost: 0.12, mediumVolumeMinimumQuantity: null, mediumVolumeUnitCost: null })
-        expect(packaging.update).toHaveBeenCalledWith(expect.objectContaining({ mediumVolumeMinimumQuantity: null, mediumVolumeUnitCost: null }), expect.anything())
+        await packagingService.updatePackaging(1, { code: "V-BAG", packagingRole: "unit", unitCost: 0.12, mediumVolumeMaximumQuantity: null, mediumVolumeUnitCost: null })
+        expect(packaging.update).toHaveBeenCalledWith(expect.objectContaining({ mediumVolumeMaximumQuantity: null, mediumVolumeUnitCost: null }), expect.anything())
     })
 
     it("imports canonical inclusive limits without obsolete minimum references", async () => {
@@ -178,7 +178,7 @@ describe("packagingService.bulkImportPackagings", () => {
         expect(mockBulkCreate).toHaveBeenCalledWith([
             { code: "BOL-001", displayName: "Bolsa plástica 2kg", packagingRole: "unit", unitCost: 1.25, classification: "specific", displayNameEn: "Bolsa plástica 2kg", materialType: "INDIVIDUAL" },
             { code: "BOL-002", displayName: "Bolsa grande 50u", packagingRole: "intermediate", unitCost: 3.5, classification: "specific", displayNameEn: "Bolsa grande 50u", materialType: "INTERMEDIO" },
-            { code: "CAJ-001", displayName: "Caja corrugada master", packagingRole: "pallet", unitCost: 2, classification: "specific", displayNameEn: "Caja corrugada master", materialType: "CAJA", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 },
+            { code: "CAJ-001", displayName: "Caja corrugada master", packagingRole: "pallet", unitCost: 2, classification: "specific", displayNameEn: "Caja corrugada master", materialType: "CAJA" },
         ])
     })
 
@@ -380,9 +380,9 @@ describe("packagingService.buildPackagingImportTemplate", () => {
         const result = await packagingService.bulkImportPackagings(filledBuffer)
         expect(result.length).toBeGreaterThan(0)
         expect(mockBulkCreate.mock.calls[0][0]).toEqual(expect.arrayContaining([
-            expect.objectContaining({ code: "CAJ-001", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 }),
-            expect.objectContaining({ code: "STR-001", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 93.3 }),
-            expect.objectContaining({ code: "ETQ-001", materialType: "OTRO", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 }),
+            expect.objectContaining({ code: "CAJ-001", materialType: "CAJA" }),
+            expect.objectContaining({ code: "STR-001", materialType: "STRETCH" }),
+            expect.objectContaining({ code: "ETQ-001", materialType: "OTRO" }),
             expect.objectContaining({ classification: "generic", code: "GEN-IND-0001" }),
         ]))
     })
@@ -464,20 +464,21 @@ describe("packagingService.updatePackaging", () => {
 })
 
 
-describe("packaging catalog consumption import and update", () => {
+// El empaque no guarda consumo (2026-12-11): la fórmula, la asociación o el Kit de paletizado dicen cuánto se usa.
+describe("packaging material type on import and update", () => {
     beforeEach(() => {
         jest.clearAllMocks()
         mockPackagingFindAll.mockResolvedValue([])
         mockBulkCreate.mockImplementation(async values => values)
     })
-    it("stores the type of every pallet row and takes the fixed consumption from it; OTRO has none", async () => {
+    it("stores the type of every pallet row and no consumption", async () => {
         const buffer = await buildWorkbookBuffer(["CAJA", "ESQUINERO", "TARIMA", "STRETCH", "OTRO"].map((type, index) => ({
             "Código": `MP-${index}`, "Nombre": `Material ${index}`, "Rol del material": "Material de paletización", "Costo tramo 1 (USD)": 1, "Tipo de material": type,
         })))
         await packagingService.bulkImportPackagings(buffer)
-        expect(mockBulkCreate.mock.calls[0][0].map((row: Record<string, unknown>) => [row.materialType, row.defaultQuantityBasis, row.defaultQuantityValue])).toEqual([
-            ["CAJA", "per_box", 1], ["ESQUINERO", "per_pallet", 4], ["TARIMA", "per_pallet", 1], ["STRETCH", "per_pallet", 93.3], ["OTRO", undefined, undefined],
-        ])
+        const rows = mockBulkCreate.mock.calls[0][0] as Record<string, unknown>[]
+        expect(rows.map(row => row.materialType)).toEqual(["CAJA", "ESQUINERO", "TARIMA", "STRETCH", "OTRO"])
+        expect(rows.every(row => !("defaultQuantityBasis" in row) && !("defaultQuantityValue" in row))).toBe(true)
     })
     it.each([undefined, "INDIVIDUAL", "UNKNOWN"])("rejects a pallet row without a valid pallet type (%s) without writes", async type => {
         const buffer = await buildWorkbookBuffer([{
@@ -488,25 +489,17 @@ describe("packaging catalog consumption import and update", () => {
         expect(error.rowIssues).toEqual([expect.objectContaining({ row: 2, field: "materialType", key: "errors.packaging_import_material_type" })])
         expect(mockBulkCreate).not.toHaveBeenCalled()
     })
-    it("changing the consumption of an OTRO material only writes Packaging", async () => {
-        const update = jest.fn(async values => values)
-        const material = { ...BASE_CREATE_INPUT, packagingRole: "pallet", materialType: "OTRO", id: 100, defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4, update }
-        mockPackagingFindOne.mockResolvedValueOnce(material).mockResolvedValueOnce(null)
-        await packagingService.updatePackaging(100, { ...BASE_CREATE_INPUT, packagingRole: "pallet", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 5 })
-        expect(update).toHaveBeenCalledWith(expect.objectContaining({ materialType: "OTRO", defaultQuantityValue: 5 }), { transaction: { LOCK: { UPDATE: "UPDATE", SHARE: "SHARE" } } })
-        expect(material.defaultQuantityValue).toBe(4)
-    })
-    it("editing a pallet material without sending a type keeps its type and consumption", async () => {
+    it("editing a pallet material without sending a type keeps its type", async () => {
         const update = jest.fn()
-        mockPackagingFindOne.mockResolvedValueOnce({ ...BASE_CREATE_INPUT, packagingRole: "pallet", materialType: "ESQUINERO", defaultQuantityBasis: "per_pallet", defaultQuantityValue: "4.00", update }).mockResolvedValueOnce(null)
+        mockPackagingFindOne.mockResolvedValueOnce({ ...BASE_CREATE_INPUT, packagingRole: "pallet", materialType: "ESQUINERO", update }).mockResolvedValueOnce(null)
         await packagingService.updatePackaging(100, { ...BASE_CREATE_INPUT, packagingRole: "pallet" })
         expect(update).toHaveBeenCalledWith({ ...BASE_CREATE_INPUT, packagingRole: "pallet", materialType: "ESQUINERO" }, { transaction: { LOCK: { UPDATE: "UPDATE", SHARE: "SHARE" } } })
     })
-    it("clears unused pallet defaults when changing to a non-pallet role", async () => {
+    it("takes the level's type when changing to a non-pallet role", async () => {
         const update = jest.fn()
-        mockPackagingFindOne.mockResolvedValueOnce({ ...BASE_CREATE_INPUT, packagingRole: "pallet", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4, update }).mockResolvedValueOnce(null)
+        mockPackagingFindOne.mockResolvedValueOnce({ ...BASE_CREATE_INPUT, packagingRole: "pallet", materialType: "OTRO", update }).mockResolvedValueOnce(null)
         await packagingService.updatePackaging(100, BASE_CREATE_INPUT)
-        expect(update).toHaveBeenCalledWith({ ...BASE_CREATE_INPUT, materialType: "INDIVIDUAL", defaultQuantityBasis: null, defaultQuantityValue: null }, { transaction: { LOCK: { UPDATE: "UPDATE", SHARE: "SHARE" } } })
+        expect(update).toHaveBeenCalledWith({ ...BASE_CREATE_INPUT, materialType: "INDIVIDUAL" }, { transaction: { LOCK: { UPDATE: "UPDATE", SHARE: "SHARE" } } })
     })
 })
 
@@ -595,7 +588,7 @@ describe("material type changes preserve existing associations", () => {
     })
     it.each(references)("rejects changing a referenced material type before any update (%#)", async model => {
         const update = jest.fn()
-        const current = { id: 5, code: "AUDIT-BOX", classification: "specific", packagingRole: "pallet", materialType: "CAJA", defaultQuantityBasis: "per_box", defaultQuantityValue: 1, update }
+        const current = { id: 5, code: "AUDIT-BOX", classification: "specific", packagingRole: "pallet", materialType: "CAJA", update }
         mockPackagingFindOne.mockResolvedValueOnce(current).mockResolvedValueOnce(null)
         jest.mocked(model.findOne).mockResolvedValue({ id: 9 } as never)
         await expect(packagingService.updatePackaging(5, { code: "AUDIT-BOX", packagingRole: "pallet", materialType: "TARIMA", unitCost: 2 }))
@@ -604,11 +597,11 @@ describe("material type changes preserve existing associations", () => {
         expect(current.materialType).toBe("CAJA")
         expect(mockPackagingFindOne.mock.calls[0][0]).toMatchObject({ lock: "UPDATE", transaction: expect.anything() })
     })
-    it("allows an unreferenced material to change type with its consumption rule", async () => {
+    it("allows an unreferenced material to change type", async () => {
         const update = jest.fn()
         mockPackagingFindOne.mockResolvedValueOnce({ id: 5, code: "AUDIT-BOX", classification: "specific", packagingRole: "pallet", materialType: "CAJA", update }).mockResolvedValueOnce(null)
         await packagingService.updatePackaging(5, { code: "AUDIT-BOX", packagingRole: "pallet", materialType: "TARIMA", unitCost: 2 })
-        expect(update).toHaveBeenCalledWith(expect.objectContaining({ materialType: "TARIMA", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 1 }), { transaction: expect.anything() })
+        expect(update).toHaveBeenCalledWith(expect.objectContaining({ materialType: "TARIMA" }), { transaction: expect.anything() })
     })
     it("moves a generic label with only removed associations to pallet and assigns its new code", async () => {
         const update = jest.fn()
@@ -620,9 +613,9 @@ describe("material type changes preserve existing associations", () => {
             return where?.isActive === true ? null : { id: 9, isActive: false } as GenericMaterial
         })
 
-        await packagingService.updatePackaging(22, { classification: "generic", packagingRole: "pallet", materialType: "OTRO", unitCost: 0.05, defaultQuantityBasis: "per_box", defaultQuantityValue: 1 })
+        await packagingService.updatePackaging(22, { classification: "generic", packagingRole: "pallet", materialType: "OTRO", unitCost: 0.05 })
 
-        expect(update).toHaveBeenCalledWith(expect.objectContaining({ code: "GEN-PAL-0001", packagingRole: "pallet", materialType: "OTRO", unitCost: 0.05, defaultQuantityBasis: "per_box", defaultQuantityValue: 1 }), { transaction: expect.anything() })
+        expect(update).toHaveBeenCalledWith(expect.objectContaining({ code: "GEN-PAL-0001", packagingRole: "pallet", materialType: "OTRO", unitCost: 0.05 }), { transaction: expect.anything() })
         expect(GenericMaterial.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { packagingId: 22, isActive: true } }))
     })
     it.each([UnitMaterial, IntermediateMaterial, PalletMaterial])("keeps protecting inactive fixed-SKU associations (%#)", async model => {
@@ -630,7 +623,7 @@ describe("material type changes preserve existing associations", () => {
         mockPackagingFindOne.mockResolvedValueOnce({ id: 5, code: "SPECIFIC-LABEL", classification: "specific", packagingRole: "unit", materialType: "INDIVIDUAL", update }).mockResolvedValueOnce(null)
         jest.mocked(model.findOne).mockResolvedValue({ id: 9, isActive: false } as never)
 
-        await expect(packagingService.updatePackaging(5, { code: "SPECIFIC-LABEL", packagingRole: "pallet", materialType: "OTRO", unitCost: 0.05, defaultQuantityBasis: "per_box", defaultQuantityValue: 1 }))
+        await expect(packagingService.updatePackaging(5, { code: "SPECIFIC-LABEL", packagingRole: "pallet", materialType: "OTRO", unitCost: 0.05 }))
             .rejects.toMatchObject({ statusCode: 422, key: "errors.packaging_material_type_in_use" })
 
         expect(update).not.toHaveBeenCalled()

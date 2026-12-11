@@ -51,7 +51,7 @@ beforeEach(() => {
     mock(Variant.create).mockImplementation(async data => { written.push(data); return { ...data, id: 20 } })
     mock(productHasImportedRawMaterial).mockResolvedValue(false)
     mock(Translation.findAll).mockResolvedValue([{ productId: 1, language: "en", displayName: "English" }])
-    mock(Recipe.findAll).mockResolvedValue([{ isActive: true, rawMaterialId: 8, percentage: null, poundsPerBox: "12.000000", displayOrder: 2 }, { isActive: false, rawMaterialId: 99 }])
+    mock(Recipe.findAll).mockResolvedValue([{ isActive: true, rawMaterialId: 8, poundsPerBox: "12.000000", displayOrder: 2 }, { isActive: false, rawMaterialId: 99 }])
     mock(Ingredient.findAll).mockResolvedValue([{ isActive: true, ingredientId: 9, grams: "1.234", referenceNetWeightGrams: "500.00", displayOrder: 3 }, { isActive: false, ingredientId: 99 }])
     mock(Unit.findAll).mockResolvedValue([{ isActive: true, packagingId: 11, quantityPerUnit: "2.5000", optionGroup: "bag", optionGroupId: 9, isDefault: true }, { isActive: false, packagingId: 99 }])
     mock(Intermediate.findAll).mockResolvedValue([{ isActive: true, packagingId: 12, optionGroup: "box", isDefault: false }, { isActive: false, packagingId: 99 }])
@@ -69,7 +69,7 @@ test("copies product values exactly, clears image, copies translations and ONLY 
 test("preserves every association field and uses the transaction for reads and writes", async () => {
     await duplicateProduct(1, input)
     expect(Translation.bulkCreate).toHaveBeenCalledWith([{ productId: 10, language: "en", displayName: "English" }], { transaction: tx })
-    expect(Recipe.bulkCreate).toHaveBeenCalledWith([{ productId: 10, rawMaterialId: 8, percentage: null, poundsPerBox: "12.000000", displayOrder: 2, isActive: true }], { transaction: tx })
+    expect(Recipe.bulkCreate).toHaveBeenCalledWith([{ productId: 10, rawMaterialId: 8, poundsPerBox: "12.000000", displayOrder: 2, isActive: true }], { transaction: tx })
     expect(Ingredient.bulkCreate).toHaveBeenCalledWith([{ productId: 10, ingredientId: 9, grams: "1.234", referenceNetWeightGrams: "500.00", displayOrder: 3, isActive: true }], { transaction: tx })
     for (const model of materials) {
         const original = mock(model.findAll).mock.results[0].value

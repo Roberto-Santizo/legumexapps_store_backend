@@ -328,7 +328,7 @@ async function writeProductImportPlan(plan: ProductImportPlan, transaction: Tran
         // Receta por caja en libras, en el orden de la fórmula; el % se deriva con este SKU al cotizar.
         const recipe = plan.recipes.get(skuCodeKey(row.variant.skuCode)) ?? []
         if (recipe.length) await ProductRawMaterial.bulkCreate(recipe.map((line, index) => ({ productId: product.id, rawMaterialId: line.rawMaterialId,
-            poundsPerBox: line.poundsPerBox, percentage: null, displayOrder: index, isActive: true })), { transaction })
+            poundsPerBox: line.poundsPerBox, displayOrder: index, isActive: true })), { transaction })
     }
     if (plan.materials) await writePackagingAssociationPlan(plan.materials.plan, transaction, variantIds)
     return { products: plan.summary.products, variants: plan.summary.variants }

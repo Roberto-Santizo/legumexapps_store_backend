@@ -15,34 +15,23 @@ const packagingFields = z.object({
     materialType: z.enum(PACKAGING_MATERIAL_TYPES).optional(),
     unitCost: packagingUnitCostSchema,
     ...packagingVolumePricingFields,
-    defaultQuantityBasis: z.enum(["per_box", "per_pallet"]).nullable().optional(),
-    defaultQuantityValue: z.number().positive().max(99999999.99).refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 0.000001).nullable().optional(),
 })
 
 export const packagingIdParamSchema = z.object({
     id: z.string().regex(/^\d+$/),
 })
 
-function validateDefaults(value: { packagingRole: string; defaultQuantityBasis?: string | null; defaultQuantityValue?: number | null }, ctx: z.RefinementCtx) {
-    const hasBasis = value.defaultQuantityBasis != null
-    const hasValue = value.defaultQuantityValue != null
-    if (hasBasis !== hasValue || (value.packagingRole !== "pallet" && (hasBasis || hasValue))) {
-        ctx.addIssue({ code: "custom", path: [hasBasis ? "defaultQuantityValue" : "defaultQuantityBasis"], message: "errors.packaging_consumption_defaults" })
-    }
-}
-
 // Specific materials carry the code the client's packaging already has; generic ones get one from the system.
 function validateCode(value: { classification?: string; code?: string }, ctx: z.RefinementCtx) {
     if (value.classification === "generic" && value.code) ctx.addIssue({ code: "custom", path: ["code"], message: "errors.packaging_generic_code_forbidden" })
     if (value.classification === "specific" && !value.code) ctx.addIssue({ code: "custom", path: ["code"], message: "errors.packaging_code_required" })
 }
-const validatePackaging = (value: Parameters<typeof validateDefaults>[0] & Parameters<typeof validateCode>[0] & Parameters<typeof validatePackagingVolumePricing>[0], ctx: z.RefinementCtx) => {
-    validateDefaults(value, ctx)
+// El empaque solo guarda sus datos principales. Cuánto se consume lo dice la fórmula del SKU (o la asociación);
+// la cantidad por pallet de tarima, esquinero y stretch se administra en el Kit de paletizado (2026-12-11).
+const validatePackaging = (value: Parameters<typeof validateCode>[0] & Parameters<typeof validatePackagingVolumePricing>[0], ctx: z.RefinementCtx) => {
     validateCode(value, ctx)
     validatePackagingVolumePricing(value, ctx)
 }
-
-export const packagingDefaultsSchema = packagingFields.pick({ packagingRole: true, defaultQuantityBasis: true, defaultQuantityValue: true }).superRefine(validateDefaults)
 
 export const importLegacyPackagingSchema = packagingFields.superRefine(validatePackaging)
 
@@ -52,10 +41,7 @@ export const updatePackagingSchema = packagingFields.partial().extend({
     isActive: z.boolean().optional(),
     packagingRole: packagingFields.shape.packagingRole,
     unitCost: packagingFields.shape.unitCost,
-}).superRefine((value, ctx) => {
-    validateDefaults(value, ctx)
-    validatePackagingVolumePricing(value, ctx)
-})
+}).superRefine(validatePackagingVolumePricing)
 
 export const packagingQuerySchema = paginationQuerySchema.extend({
     search: z.string().trim().optional(),

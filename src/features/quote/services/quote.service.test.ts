@@ -1,5 +1,6 @@
 import "reflect-metadata"
 import { Op } from "sequelize"
+import Decimal from "decimal.js"
 
 // Mocks manuales de los modelos: quote.service.ts solo llama a ProductVariant.findOne,
 // Destination.findOne y Quote.create -- no hace falta una base de datos real ni los
@@ -61,6 +62,21 @@ import { CalculateQuoteInput, calculateQuoteSchema } from "../schemas/quote.sche
 import { getUnitCatalogEntry } from "../../unit/constants/unitCatalog"
 
 const mockVariantFindOne = ProductVariant.findOne as unknown as jest.Mock
+
+// La receta guarda LIBRAS por caja (2026-12-11). Estas pruebas describen la receta en % del peso neto, que es lo
+// que verifican; `variantWith` la pasa a libras con el SKU de la prueba (lb = % × unidades × peso neto ÷ 453.59237)
+// a 40 dígitos, así el % que deriva el servicio vuelve a ser exactamente el escrito.
+const Precise = Decimal.clone({ precision: 40 })
+function variantWith<T>(variant: T): T {
+    const v = variant as { bagsPerBox?: number; sizePresentation?: { netWeightGrams?: number | string }; parentProduct?: { productRawMaterials?: Record<string, unknown>[] } } | null
+    const rows = v?.parentProduct?.productRawMaterials
+    if (!v || !rows?.length) return variant
+    const box = new Precise(v.bagsPerBox ?? 0).times(v.sizePresentation?.netWeightGrams ?? 0).dividedBy("453.59237")
+    v.parentProduct!.productRawMaterials = rows.map(({ percentage, ...row }) => "poundsPerBox" in row || percentage == null ? row
+        : { ...row, poundsPerBox: new Precise(percentage as number).dividedBy(100).times(box).toString() })
+    return variant
+}
+const resolveVariant = (variant: unknown) => mockVariantFindOne.mockResolvedValue(variantWith(variant))
 const mockProductFindAll = Product.findAll as unknown as jest.Mock
 const mockDestinationFindOne = Destination.findOne as unknown as jest.Mock
 const mockQuoteCreate = Quote.create as unknown as jest.Mock
@@ -87,10 +103,10 @@ describe("quoteService.calculateQuote", () => {
 
     it.each([[2, 5000, "base", 0.12], [10, 25000, "medium", 0.1], [20, 50000, "high", 0.08]])("prices specific bags from %s pallets while boxes keep one cost", async (pallets, bags, tier, bagCost) => {
         const packaging = (id: number, role: string, unitCost: number) => ({ id, displayName: `Material ${id}`, packagingRole: role, unitCost, isActive: true, classification: "specific" })
-        mockVariantFindOne.mockResolvedValue({ id: 10, productId: 2, boxesPerPallet: 100, bagsPerBox: 25, usesPalletKit: false,
+        resolveVariant({ id: 10, productId: 2, boxesPerPallet: 100, bagsPerBox: 25, usesPalletKit: false,
             parentProduct: { productRawMaterials: [] },
             unitMaterials: [{ id: 1, packagingId: 1, optionGroup: null, quantityPerUnit: 1, usedUnitMaterial: { ...packaging(1, "unit", 0.12),
-                mediumVolumeMinimumQuantity: 25000, mediumVolumeUnitCost: 0.1, highVolumeMinimumQuantity: 50000, highVolumeUnitCost: 0.08 } }],
+                mediumVolumeMaximumQuantity: 25000, mediumVolumeUnitCost: 0.1, highVolumeUnitCost: 0.08 } }],
             palletMaterials: [{ id: 2, packagingId: 2, optionGroup: null, quantityBasis: "per_box", quantityValue: 1, usedPalletMaterial: packaging(2, "pallet", 2) }] })
         const result = await quoteService.calculateQuote({ productVariantId: 10, requestedPallets: Number(pallets) })
         expect(result.breakdown.unitMaterials[0]).toMatchObject({ unitCost: bagCost, volumePricing: { tier, materialQuantity: bags } })
@@ -100,7 +116,7 @@ describe("quoteService.calculateQuote", () => {
 
     it("prices the reported 5472 bags at medium cost and 912 boxes at base cost independently", async () => {
         const packaging = (id: number, role: string) => ({ id, displayName: `Material ${id}`, packagingRole: role, unitCost: 3, isActive: true, classification: "specific" })
-        mockVariantFindOne.mockResolvedValue({ id: 10, productId: 2, boxesPerPallet: 912, bagsPerBox: 6, usesPalletKit: false,
+        resolveVariant({ id: 10, productId: 2, boxesPerPallet: 912, bagsPerBox: 6, usesPalletKit: false,
             parentProduct: { productRawMaterials: [] },
             unitMaterials: [{ id: 1, packagingId: 1, optionGroup: null, quantityPerUnit: 1, usedUnitMaterial: { ...packaging(1, "unit"),
                 lowVolumeMaximumQuantity: 5000, mediumVolumeMaximumQuantity: 25000, mediumVolumeUnitCost: 2, highVolumeUnitCost: 1 } }],
@@ -116,7 +132,7 @@ describe("quoteService.calculateQuote", () => {
         [5, 100, 12, 1, 6000, 500], [5, 80, 6, 1, 2400, 400], [5, 80, 12, 2, 9600, 800],
     ])("keeps unit labels, box labels and boxes independent for %s pallets/%s boxes/%s units/%s labels", async (pallets, boxes, units, multiplier, unitLabels, boxLabels) => {
         const packaging = (id: number, packagingRole: string, unitCost: number) => ({ id, displayName: `Material ${id}`, packagingRole, unitCost, isActive: true, classification: "specific", materialType: packagingRole === "unit" ? "INDIVIDUAL" : "OTRO" })
-        mockVariantFindOne.mockResolvedValue({ id: 10, productId: 2, boxesPerPallet: boxes, bagsPerBox: units, usesPalletKit: false,
+        resolveVariant({ id: 10, productId: 2, boxesPerPallet: boxes, bagsPerBox: units, usesPalletKit: false,
             parentProduct: { productRawMaterials: [] },
             unitMaterials: [{ id: 1, packagingId: 1, optionGroup: null, quantityPerUnit: multiplier, usedUnitMaterial: packaging(1, "unit", 0.02) }],
             palletMaterials: [
@@ -138,27 +154,27 @@ describe("quoteService.calculateQuote", () => {
         const material = role === "unit" ? unit.usedUnitMaterial : role === "pallet" ? pallet.usedPalletMaterial : intermediate.usedIntermediateMaterial
         for (const invalid of [{ isActive: false }, { unitCost: null }, { unitCost: NaN }, { unitCost: -1 }, { classification: "generic" }, { packagingRole: "wrong" }]) {
             Object.assign(material, packaging(role), invalid)
-            mockVariantFindOne.mockResolvedValue({ id: 10, boxesPerPallet: 2, bagsPerBox: 3, unitsPerIntermediatePackage: 2, parentProduct: { productRawMaterials: [] }, unitMaterials: [unit], intermediateMaterials: [intermediate], palletMaterials: [pallet] })
+            resolveVariant({ id: 10, boxesPerPallet: 2, bagsPerBox: 3, unitsPerIntermediatePackage: 2, parentProduct: { productRawMaterials: [] }, unitMaterials: [unit], intermediateMaterials: [intermediate], palletMaterials: [pallet] })
             await expect(quoteService.calculateQuote(baseInput)).rejects.toMatchObject({ key: "errors.fixed_quote_packaging_invalid" })
         }
     })
     it.each([null, undefined, NaN, -1, 0])("rejects missing or invalid quantities %s", async quantity => {
         const material = (role: string) => ({ isActive: true, classification: "specific", packagingRole: role, unitCost: 0 })
         for (const level of ["unit", "pallet"]) {
-            mockVariantFindOne.mockResolvedValue({ id: 10, boxesPerPallet: 2, bagsPerBox: 3, parentProduct: { productRawMaterials: [] }, unitMaterials: [{ packagingId: 1, quantityPerUnit: level === "unit" ? quantity : 1, usedUnitMaterial: material("unit") }], palletMaterials: [{ packagingId: 2, quantityBasis: "per_pallet", quantityValue: level === "pallet" ? quantity : 1, usedPalletMaterial: material("pallet") }] })
+            resolveVariant({ id: 10, boxesPerPallet: 2, bagsPerBox: 3, parentProduct: { productRawMaterials: [] }, unitMaterials: [{ packagingId: 1, quantityPerUnit: level === "unit" ? quantity : 1, usedUnitMaterial: material("unit") }], palletMaterials: [{ packagingId: 2, quantityBasis: "per_pallet", quantityValue: level === "pallet" ? quantity : 1, usedPalletMaterial: material("pallet") }] })
             await expect(quoteService.calculateQuote(baseInput)).rejects.toMatchObject({ key: "errors.pallet_consumption_invalid" })
         }
     })
 
     describe("guardas de negocio (config faltante / inválida)", () => {
         it("rechaza si la variante no existe (NotFoundError)", async () => {
-            mockVariantFindOne.mockResolvedValue(null)
+            resolveVariant(null)
 
             await expect(quoteService.calculateQuote(baseInput)).rejects.toBeInstanceOf(NotFoundError)
         })
 
         it("rechaza si el destino no existe (NotFoundError)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -172,32 +188,32 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("rechaza si la variante no tiene boxesPerPallet configurado (bug histórico: cotizar sin palet configurado)", async () => {
-            mockVariantFindOne.mockResolvedValue({ id: 10, boxesPerPallet: null, bagsPerBox: 5, parentProduct: { productRawMaterials: [] } })
+            resolveVariant({ id: 10, boxesPerPallet: null, bagsPerBox: 5, parentProduct: { productRawMaterials: [] } })
 
             await expect(quoteService.calculateQuote(baseInput)).rejects.toMatchObject({ key: "errors.pallet_not_configured" })
         })
 
         it("rechaza si la variante no tiene bagsPerBox configurado (mismo guard, el otro factor de la derivación)", async () => {
-            mockVariantFindOne.mockResolvedValue({ id: 10, boxesPerPallet: 4, bagsPerBox: null, parentProduct: { productRawMaterials: [] } })
+            resolveVariant({ id: 10, boxesPerPallet: 4, bagsPerBox: null, parentProduct: { productRawMaterials: [] } })
 
             await expect(quoteService.calculateQuote(baseInput)).rejects.toMatchObject({ key: "errors.pallet_not_configured" })
         })
 
         it("rechaza boxesPerPallet en 0 igual que null", async () => {
-            mockVariantFindOne.mockResolvedValue({ id: 10, boxesPerPallet: 0, bagsPerBox: 5, parentProduct: { productRawMaterials: [] } })
+            resolveVariant({ id: 10, boxesPerPallet: 0, bagsPerBox: 5, parentProduct: { productRawMaterials: [] } })
 
             await expect(quoteService.calculateQuote(baseInput)).rejects.toMatchObject({ key: "errors.pallet_not_configured" })
         })
 
         it("rechaza bagsPerBox en 0 igual que null", async () => {
-            mockVariantFindOne.mockResolvedValue({ id: 10, boxesPerPallet: 4, bagsPerBox: 0, parentProduct: { productRawMaterials: [] } })
+            resolveVariant({ id: 10, boxesPerPallet: 4, bagsPerBox: 0, parentProduct: { productRawMaterials: [] } })
 
             await expect(quoteService.calculateQuote(baseInput)).rejects.toMatchObject({ key: "errors.pallet_not_configured" })
         })
 
         it("bagsPerPallet se deriva como boxesPerPallet × bagsPerBox (no como un input directo) -- totalUnits lo prueba end-to-end", async () => {
             // 4 cajas/palet × 5 bolsas/caja = 20 bolsas/palet.
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 4,
                 bagsPerBox: 5,
@@ -217,7 +233,7 @@ describe("quoteService.calculateQuote", () => {
         // percentage:100 (única materia prima activa) + netWeightGrams(0.5)/baseFactor(1) da
         // quantityPerUnit 0.5 y rawMaterialCost 200 (ver la convención en el describe "receta fija").
         function stubMinimalVariant(): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -278,7 +294,7 @@ describe("quoteService.calculateQuote", () => {
 
     describe("receta fija (producto no personalizable, pivote a % 2026-09-19)", () => {
         it("freezes product SKU, material codes, recipe grams and order customer in the saved breakdown", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10, productId: 8, skuCode: "PTC3010111", boxesPerPallet: 20, bagsPerBox: 2,
                 parentProduct: { isActive: true, displayName: "Pineapple", productRawMaterials: [{ rawMaterialId: 1, percentage: 100, usedRawMaterial: { code: "MP001", displayName: "Pineapple", costPerUnit: 2, costUnit: { unitCode: "kilogram", unitType: "weight", baseFactor: 1000 } } }] },
                 sizePresentation: { displayLabel: "500 g", netWeightGrams: 500 },
@@ -300,7 +316,7 @@ describe("quoteService.calculateQuote", () => {
         // quantityPerUnit = 100/100 * netWeightGrams / 1. Donde netWeightGrams importa para otra cosa (costos
         // por peso), se deja su valor real y se ajusta baseFactor = netWeightGrams / cantidad.
         function stubFixedRecipeVariant(): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -339,7 +355,7 @@ describe("quoteService.calculateQuote", () => {
         it("conserva hasta 4 decimales de precisión en vez de redondear a centavos (2026-08-24, a pedido explícito del usuario)", async () => {
             // costPerUnit con 4 decimales significativos: el lineTotal real tiene 4 decimales (0.1234), no se
             // trunca a 0.12.
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 1,
                 bagsPerBox: 1,
@@ -371,7 +387,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("rechaza si la variante no tiene NINGÚN material de empaque individual configurado (2026-09-11: antes sumaba $0 en silencio, ver memoria del proyecto)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -384,7 +400,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("no revienta si el empaque unitario asignado tiene costo $0 (material gratis, distinto de NO tener materiales)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -400,7 +416,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("rechaza si la variante no tiene NINGÚN material de paletización configurado (2026-09-11: antes sumaba $0 en silencio, ver memoria del proyecto)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -413,7 +429,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("no revienta si el único material de palet asignado tiene costo $0 (material gratis, distinto de NO tener materiales)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -438,7 +454,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("no revienta con una materia prima gratis (costPerUnit = 0) -- la línea da 0, no NaN/undefined", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -460,7 +476,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("rejects zero pallet consumption rather than silently undercharging", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -477,7 +493,7 @@ describe("quoteService.calculateQuote", () => {
         it("reconcilia exacto (sin arrastre de precisión) con 3 materias primas de receta fija en costos que drift en floats nativos", async () => {
             // Tercios en receta fija: netWeightGrams=100 y costUnit.baseFactor == percentage para cada fila dan
             // quantityPerUnit exacto 1; los % (33.34/33.33/33.33) ejercitan la suma a 100.
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 1,
                 bagsPerBox: 1,
@@ -500,7 +516,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("escala sin arrastre de precisión con cantidades grandes de palets (multiplicación a gran escala)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 500,
                 bagsPerBox: 1,
@@ -528,7 +544,7 @@ describe("quoteService.calculateQuote", () => {
 
     describe("ajuste manual de costo por unidad (Product.additionalCostPerUnit, costos aún no definidos en el catálogo)", () => {
         function stubVariantWithAdjustment(additionalCostPerUnit: number | null): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -560,7 +576,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("no revienta si el producto no trae additionalCostPerUnit en absoluto (dato viejo, antes de este campo)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -584,7 +600,7 @@ describe("quoteService.calculateQuote", () => {
         function stubVariantForProcessingCosts(netWeightGrams: number | string | null): void {
             const numericWeight = netWeightGrams ? Number(netWeightGrams) : 0
             const baseFactor = numericWeight > 0 ? numericWeight * 2 : 1000
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -708,7 +724,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("rechaza si la variante no tiene sizePresentation en absoluto (undefined, no solo netWeightGrams vacío) mientras hay costos activos", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -740,7 +756,7 @@ describe("quoteService.calculateQuote", () => {
 
         it("acepta el value de un ProcessingCost como string (\"0.15\") -- mismo motivo, DECIMAL crudo de Sequelize", async () => {
             stubVariantForProcessingCosts(453.592) // exactamente 1 libra por unidad
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 1,
                 bagsPerBox: 1,
@@ -767,7 +783,7 @@ describe("quoteService.calculateQuote", () => {
 
         describe("conversión gramos->libras usa el baseFactor REAL del catálogo de unidades, no una constante duplicada", () => {
             function stubVariantWithWeight(netWeightGrams: number, boxesPerPallet: number): void {
-                mockVariantFindOne.mockResolvedValue({
+                resolveVariant({
                     id: 10,
                     boxesPerPallet,
                     bagsPerBox: 1,
@@ -830,7 +846,7 @@ describe("quoteService.calculateQuote", () => {
 
         it("suma exacta de 3 costos adicionales activos a la vez (energía + análisis de laboratorio + mantenimiento), no solo una comparación relativa", async () => {
             const GRAMS_PER_POUND = getUnitCatalogEntry("pound")!.baseFactor
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 1,
                 bagsPerBox: 1,
@@ -886,7 +902,7 @@ describe("quoteService.calculateQuote", () => {
 
         it("el total incluye TODAS las líneas a la vez (materia prima + empaque unitario + empaque intermedio + costos adicionales + materiales de palet + transporte + ajuste), sumadas y redondeadas correctamente", async () => {
             const GRAMS_PER_POUND = getUnitCatalogEntry("pound")!.baseFactor
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 10,
                 bagsPerBox: 1,
@@ -943,7 +959,7 @@ describe("quoteService.calculateQuote", () => {
         // palletMaterialCost = unitCost(30) * quantityValue(1) * requestedPallets(1) = 30
         // percentageBase = 100 + 0(sin costos por peso) + 20 + 0(sin empaque intermedio) + 30 = 150
         function stubBaseVariant(boxesPerPallet: number): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet,
                 bagsPerBox: 1,
@@ -1077,7 +1093,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("costea las libras de la fórmula: lb por caja × cajas × costo por libra", async () => {
-            mockVariantFindOne.mockResolvedValue(formulaVariant([
+            resolveVariant(formulaVariant([
                 { rawMaterialId: 1, poundsPerBox: "1.440000", cost: 2 }, { rawMaterialId: 2, poundsPerBox: "16.560000", cost: 1 },
             ]))
             const result = await quoteService.calculateQuote(baseInput)
@@ -1090,7 +1106,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("si la fórmula no da el peso de la caja, lo dice en libras", async () => {
-            mockVariantFindOne.mockResolvedValue(formulaVariant([
+            resolveVariant(formulaVariant([
                 { rawMaterialId: 1, poundsPerBox: "1.5", cost: 2 }, { rawMaterialId: 2, poundsPerBox: "16", cost: 1 },
             ]))
             await expect(quoteService.calculateQuote(baseInput)).rejects.toMatchObject({
@@ -1101,7 +1117,7 @@ describe("quoteService.calculateQuote", () => {
 
     describe("receta fija validada por % (pivote 2026-09-19): el admin fija el %, el cliente nunca lo puede alterar", () => {
         it("rechaza si los % de una receta fija no suman 100 (± 0.5) -- producto mal configurado, error distinto al del mix", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 1,
                 bagsPerBox: 1,
@@ -1117,22 +1133,23 @@ describe("quoteService.calculateQuote", () => {
             })
 
             await expect(quoteService.calculateQuote(baseInput)).rejects.toMatchObject({
-                key: "errors.fixed_recipe_percentage_must_total_100"
+                key: "errors.fixed_recipe_pounds_must_match_box"
             })
         })
 
         it("acepta el borde exacto de la tolerancia (±0.5) igual que el mix personalizable", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 1,
                 bagsPerBox: 1,
                 parentProduct: {
                     productRawMaterials: [
-                        { rawMaterialId: 1, percentage: 40, usedRawMaterial: { displayName: "Piña", costPerUnit: 20, costUnit: { unitType: "weight", baseFactor: 1000 } } },
-                        { rawMaterialId: 2, percentage: 59.5, usedRawMaterial: { displayName: "Fresa", costPerUnit: 15, costUnit: { unitType: "weight", baseFactor: 1000 } } } // suma 99.5
+                        // Caja de exactamente 2 lb: 0.8 + 1.19 = 1.99 lb = 99.5 % (el borde exacto).
+                        { rawMaterialId: 1, poundsPerBox: "0.8", usedRawMaterial: { displayName: "Piña", costPerUnit: 20, costUnit: { unitType: "weight", baseFactor: 1000 } } },
+                        { rawMaterialId: 2, poundsPerBox: "1.19", usedRawMaterial: { displayName: "Fresa", costPerUnit: 15, costUnit: { unitType: "weight", baseFactor: 1000 } } }
                     ]
                 },
-                sizePresentation: { netWeightGrams: 2000 },
+                sizePresentation: { netWeightGrams: 907.18474 },
                 unitMaterials: [{ packagingId: 5, quantityPerUnit: 1, usedUnitMaterial: {isActive: true, classification: "specific", packagingRole: "unit",  id: 5, displayName: "Empaque", unitCost: 0 } }],
                 palletMaterials: [{quantityBasis: "per_pallet",  packagingId: 6, quantityValue: 1, usedPalletMaterial: {isActive: true, classification: "specific", packagingRole: "pallet",  displayName: "Caja", unitCost: 0 } }]
             })
@@ -1143,7 +1160,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("calcula correctamente un producto fijo de una sola materia prima al 100% (ej. piña congelada 100% piña)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 1,
                 bagsPerBox: 1,
@@ -1164,7 +1181,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("calcula correctamente un mix fijo de dos materias primas que sí suman 100% (ej. banano 50% + fresa 50%)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 1,
                 bagsPerBox: 1,
@@ -1186,7 +1203,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("rechaza si el costUnit de una materia prima de receta fija no es de peso -- mismo guard que ya tenía el mix personalizable", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 1,
                 bagsPerBox: 1,
@@ -1206,7 +1223,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("rechaza si a una materia prima de receta fija le falta costUnit (mismo guard que el mix personalizable)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 1,
                 bagsPerBox: 1,
@@ -1229,7 +1246,7 @@ describe("quoteService.calculateQuote", () => {
 
     describe("empaque intermedio (bolsa grande que agrupa varias unidades, ej. bolsitas dentro de una bolsa grande)", () => {
         function stubVariantWithIntermediatePackaging(unitsPerIntermediatePackage: number | null): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -1290,7 +1307,7 @@ describe("quoteService.calculateQuote", () => {
         // Fija "Etiqueta" + grupo "Bolsa" (estándar default / con logo) + grupo "Tapa" (simple
         // default / premium). totalUnits = 10 con baseInput (1 palet × 10 × 1).
         function stubVariantWithUnitGroups(): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 10,
                 bagsPerBox: 1,
@@ -1369,7 +1386,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("revienta si un grupo no tiene default ni selección (422, nombra el grupo) aunque los demás grupos estén bien", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 10,
                 bagsPerBox: 1,
@@ -1390,7 +1407,7 @@ describe("quoteService.calculateQuote", () => {
         })
 
         it("nombres de grupo que solo difieren en mayúsculas/espacios son UN solo grupo (el motor agrupa por la clave normalizada)", async () => {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 10,
                 bagsPerBox: 1,
@@ -1436,7 +1453,7 @@ describe("quoteService.calculateQuote", () => {
 
     describe("grupos de opciones -- materiales de paletización (caja + esquinero)", () => {
         function stubVariantWithPalletGroups(): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 10,
                 bagsPerBox: 1,
@@ -1495,7 +1512,7 @@ describe("quoteService.calculateQuote", () => {
                 quantityBasis: basis, quantityValue: quantity, isDefault,
                 usedPalletMaterial: {isActive: true, classification: "specific", packagingRole: "pallet",  displayName: `Packaging ${id}`, unitCost: cost },
             })
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10, boxesPerPallet, bagsPerBox,
                 parentProduct: { productRawMaterials: [] },
                 unitMaterials: [{ id: 500, packagingId: 5, quantityPerUnit: 1, optionGroup: null, isDefault: false, usedUnitMaterial: {isActive: true, classification: "specific", packagingRole: "unit",  displayName: "Unit", unitCost: 0 } }],
@@ -1532,13 +1549,8 @@ describe("quoteService.calculateQuote", () => {
             expect(result.palletMaterialCost).toBe(101.33)
             expect(result.breakdown.palletMaterials.map(line => line.quantityPerPallet)).toEqual([1, 20, 4, 93.3])
         })
-        it("catalog defaults do not change quote formulas or saved snapshots", async () => {
+        it("saved snapshots keep the association quantities and match a later recalculation", async () => {
             stubRecipe(198, 6)
-            const variant = await mockVariantFindOne()
-            for (const material of variant.palletMaterials) {
-                material.usedPalletMaterial.defaultQuantityBasis = "per_pallet"
-                material.usedPalletMaterial.defaultQuantityValue = 999
-            }
             mockQuoteCreate.mockResolvedValue({ id: 888, get: () => new Date("2026-10-06T00:00:00Z") })
             const saved = await quoteService.saveQuote(42, { productVariantId: 10, requestedPallets: 2 })
             const persisted = structuredClone(mockQuoteCreate.mock.calls.at(-1)![0])
@@ -1546,7 +1558,6 @@ describe("quoteService.calculateQuote", () => {
             expect(saved.totalUnits).toBe(2376)
             expect(saved.breakdown.unitMaterials[0]).toMatchObject({ quantityPerUnit: 1, totalUnits: 2376 })
             expect(saved.breakdown.palletMaterials.map(line => line.quantityPerPallet * line.requestedPallets)).toEqual([2, 396, 8, 186.6])
-            for (const material of variant.palletMaterials) material.usedPalletMaterial.defaultQuantityValue = 1000
             const next = await quoteService.calculateQuote({ ...baseInput, requestedPallets: 2 })
             expect(next.palletMaterialCost).toBe(saved.palletMaterialCost)
             expect(JSON.stringify(saved.breakdown)).toBe(before)
@@ -1558,7 +1569,7 @@ describe("quoteService.calculateQuote", () => {
 
     describe("grupos de opciones -- empaque intermedio (nivel multi-fila desde 2026-09-24)", () => {
         function stubVariantWithIntermediateRows(intermediateMaterials: unknown[]): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 10,
                 bagsPerBox: 1,
@@ -1668,7 +1679,7 @@ describe("quoteService.calculateQuote", () => {
             productIngredients?: unknown[]
             productRawMaterials?: unknown[]
         } = {}): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 60,
                 bagsPerBox: 12,
@@ -1800,7 +1811,7 @@ describe("quoteService.calculateQuote", () => {
                 productRawMaterials: [{ rawMaterialId: 1, percentage: 98, usedRawMaterial: { displayName: "Mango", costPerUnit: 1, costUnit: POUND_UNIT } }]
             })
 
-            await expect(quoteService.calculateQuote(input)).rejects.toMatchObject({ key: "errors.fixed_recipe_percentage_must_total_100" })
+            await expect(quoteService.calculateQuote(input)).rejects.toMatchObject({ key: "errors.fixed_recipe_pounds_must_match_box" })
         })
 
         it("el cliente no puede alterar los ingredientes: una clave extra en el payload se ignora (el schema la descarta y el motor no la lee)", async () => {
@@ -1839,7 +1850,7 @@ describe("quoteService.calculateQuote", () => {
         // Mismo formato que el selector de SKU del frontend: "{{bagsPerBox}} und × {{presentacion}} ·
         // {{boxesPerPallet}} cajas/palet". No incluye el nombre del producto (va en productDisplayName).
         function stubVariantForLabel(overrides: { sizePresentation?: { displayLabel: string } | undefined } = {}): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 385,
                 bagsPerBox: 6,
@@ -1893,7 +1904,7 @@ describe("quoteService.saveQuote", () => {
     })
 
     it("nunca confía en el desglose del cliente: siempre persiste lo que devuelve calculateQuote, no el input recibido", async () => {
-        mockVariantFindOne.mockResolvedValue({
+        resolveVariant({
             id: 10,
             boxesPerPallet: 20,
             bagsPerBox: 1,
@@ -1931,7 +1942,7 @@ describe("quoteService.saveQuote", () => {
     })
 
     it("saveAdminQuote guarda el mismo snapshot a nombre del usuario staff, sin representante ni borrador", async () => {
-        mockVariantFindOne.mockResolvedValue({
+        resolveVariant({
             id: 10,
             boxesPerPallet: 20,
             bagsPerBox: 1,
@@ -1961,7 +1972,7 @@ describe("quoteService.saveQuote", () => {
     // Guardar una cotización no crea, busca ni vincula un prospecto (Lead).
     describe("sin vínculo con Lead (prospecto)", () => {
         function stubMinimalVariant(): void {
-            mockVariantFindOne.mockResolvedValue({
+            resolveVariant({
                 id: 10,
                 boxesPerPallet: 20,
                 bagsPerBox: 1,
@@ -1994,7 +2005,7 @@ describe("quoteService.saveQuote", () => {
     })
 
     function stubOnePoundVariant(): void {
-        mockVariantFindOne.mockResolvedValue({
+        resolveVariant({
             id: 10,
             boxesPerPallet: 1,
             bagsPerBox: 1,
@@ -2214,17 +2225,19 @@ describe("quoteService.listQuotableProducts", () => {
 
         it("expone fixedRecipe (nombre + %) y ya no expone un pool editable", async () => {
             stubPlainProduct({
+                // Caja de 2 unidades × 1 lb = 2 lb: 1 lb de cada fruta es el 50 %.
+                productVariants: [{ id: 1, skuCode: "SKU-1", bagsPerBox: 2, boxesPerPallet: 10, sizePresentation: { netWeightGrams: 453.59237 } }],
                 productRawMaterials: [
-                    { rawMaterialId: 1, percentage: 50, usedRawMaterial: { displayName: "Banano", translations: [] } },
-                    { rawMaterialId: 2, percentage: 50, usedRawMaterial: { displayName: "Fresa", translations: [] } }
+                    { rawMaterialId: 1, poundsPerBox: "1", usedRawMaterial: { displayName: "Banano", translations: [] } },
+                    { rawMaterialId: 2, poundsPerBox: "1", usedRawMaterial: { displayName: "Fresa", translations: [] } }
                 ]
             })
 
             const [result] = await quoteService.listQuotableProducts()
 
             expect(result.fixedRecipe).toEqual([
-                { rawMaterialId: 1, displayName: "Banano", percentage: 50 },
-                { rawMaterialId: 2, displayName: "Fresa", percentage: 50 }
+                { rawMaterialId: 1, displayName: "Banano", percentage: 50, poundsPerBox: 1 },
+                { rawMaterialId: 2, displayName: "Fresa", percentage: 50, poundsPerBox: 1 }
             ])
             expect(result).not.toHaveProperty("rawMaterialPool")
             expect(result).not.toHaveProperty("isCustomizable")
@@ -2360,11 +2373,11 @@ describe("pallet kit in fixed products and linked SKUs", () => {
         stubDestination()
         mockProcessingCostFindAll.mockResolvedValue([])
     })
-    const kitMaterial = (id: number, displayName: string, materialType: string, unitCost: string, quantity: string) => ({ id, code: `GEN-PAL-${id}`, displayName, materialType, unitCost, defaultQuantityBasis: "per_pallet", defaultQuantityValue: quantity })
+    const kitMaterial = (id: number, displayName: string, materialType: string, unitCost: string, quantity: string) => ({ id, code: `GEN-PAL-${id}`, displayName, materialType, unitCost, kitQuantityPerPallet: Number(quantity) })
     const kit = (corners = [kitMaterial(902, "Esquinero cartón", "ESQUINERO", "2", "4.00")]) => [
         { type: "TARIMA", options: [kitMaterial(901, "Tarima", "TARIMA", "10", "1.00")] }, { type: "ESQUINERO", options: corners }, { type: "STRETCH", options: [kitMaterial(903, "Stretch", "STRETCH", "0.05", "93.30")] }]
     function stubVariant(usesPalletKit: boolean): void {
-        mockVariantFindOne.mockResolvedValue({
+        resolveVariant({
             id: 10, boxesPerPallet: 20, bagsPerBox: 1, usesPalletKit,
             parentProduct: { displayName: "Piña en Trozos", productRawMaterials: [{ rawMaterialId: 1, percentage: 100, usedRawMaterial: { displayName: "Piña", costPerUnit: 20, costUnit: { unitType: "weight", baseFactor: 1 } } }] },
             sizePresentation: { displayLabel: "Bolsa 2kg", netWeightGrams: 0.5 },
@@ -2397,7 +2410,7 @@ describe("pallet kit in fixed products and linked SKUs", () => {
 })
 
 test("calculateQuote freezes the total for CF-001/002/003 and CV-002 per finished pound", async () => {
-    mockVariantFindOne.mockResolvedValue({ id: 10, productId: 2, boxesPerPallet: 10, bagsPerBox: 100, usesPalletKit: false,
+    resolveVariant({ id: 10, productId: 2, boxesPerPallet: 10, bagsPerBox: 100, usesPalletKit: false,
         parentProduct: { displayName: "Synthetic commission quote", productRawMaterials: [] },
         sizePresentation: { displayLabel: "One pound", netWeightGrams: 453.592 },
         unitMaterials: [{ packagingId: 5, quantityPerUnit: 1, usedUnitMaterial: { isActive: true, classification: "specific", packagingRole: "unit", id: 5, displayName: "Synthetic package", unitCost: 0 } }],
@@ -2420,7 +2433,7 @@ test("calculateQuote freezes the total for CF-001/002/003 and CV-002 per finishe
 
 describe("distribution by pallet in fixed quotes", () => {
     function setup(defaultDeliveryTerm: "exw" | "delivered") {
-        mockVariantFindOne.mockResolvedValue({ id: 10, productId: 2, defaultDeliveryTerm, boxesPerPallet: 10, bagsPerBox: 100, usesPalletKit: false,
+        resolveVariant({ id: 10, productId: 2, defaultDeliveryTerm, boxesPerPallet: 10, bagsPerBox: 100, usesPalletKit: false,
             parentProduct: { displayName: "Synthetic distribution quote", productRawMaterials: [] },
             sizePresentation: { displayLabel: "One pound", netWeightGrams: 453.592 },
             unitMaterials: [{ packagingId: 5, quantityPerUnit: 1, usedUnitMaterial: { isActive: true, classification: "specific", packagingRole: "unit", id: 5, displayName: "Package", unitCost: 0.1 } }],

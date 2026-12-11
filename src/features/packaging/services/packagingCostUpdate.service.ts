@@ -15,7 +15,7 @@ import {
 import { currentCostValues, packagingCostUpdateValues, planPackagingCostUpdate, type StoredPackagingCosts } from "./packagingCostUpdatePlan"
 
 const STORED_ATTRIBUTES = ["id", "code", "displayName", "classification", "packagingRole", "isActive", "unitCost", "lowVolumeMaximumQuantity",
-    "mediumVolumeMaximumQuantity", "mediumVolumeMinimumQuantity", "mediumVolumeUnitCost", "highVolumeUnitCost", "highVolumeMaximumQuantity",
+    "mediumVolumeMaximumQuantity", "mediumVolumeUnitCost", "highVolumeUnitCost", "highVolumeMaximumQuantity",
     "fourthVolumeMaximumQuantity", "fourthVolumeUnitCost"] as const
 
 // Valores crudos (getDataValue): los getters numéricos del modelo recortarían cifras de un costo a 12 decimales.

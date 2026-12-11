@@ -62,7 +62,7 @@ function fixture() {
         ] }])
     mock(Product.findAll).mockResolvedValue([parent]); mock(ProductVariant.findAll).mockResolvedValue([variant]); mock(RawMaterial.findAll).mockResolvedValue(materials)
     // Standard pallet kit: 1 tarima, 4 esquineros, 93.3 m stretch per pallet, each at $1.
-    const kit = (id: number, displayName: string, palletKitType: string, quantity: string) => ({ id, displayName, classification: "generic", packagingRole: "pallet", isActive: true, unitCost: "1", palletKitType, defaultQuantityBasis: "per_pallet", defaultQuantityValue: quantity })
+    const kit = (id: number, displayName: string, palletKitType: string, quantity: string) => ({ id, displayName, classification: "generic", packagingRole: "pallet", isActive: true, unitCost: "1", palletKitType, kitQuantityPerPallet: Number(quantity) })
     mock(loadPalletKit).mockResolvedValue([{ type: "TARIMA", options: [kit(901, "Kit tarima", "TARIMA", "1.00")] }, { type: "ESQUINERO", options: [kit(902, "Kit esquinero", "ESQUINERO", "4.00")] }, { type: "STRETCH", options: [kit(903, "Kit stretch", "STRETCH", "93.30")] }])
     mock(SubCategory.findAll).mockResolvedValue([{ id: 3, categoryId: 1, displayName: "Fruit blends", parentCategory: { id: 1, displayName: "Frozen" } }])
     mock(ProcessingCost.findAll).mockResolvedValue([]); mock(CustomQuote.findOne).mockResolvedValue(null)

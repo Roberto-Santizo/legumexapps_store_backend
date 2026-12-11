@@ -499,8 +499,8 @@ describe("hoja Fórmula: la fórmula del sistema de Legumex por caja", () => {
         packagings = [
             { id: 1, code: "ME-BAG", displayName: "Bolsa 3 lb", packagingRole: "unit", materialType: "INDIVIDUAL", unitCost: 0.1 },
             { id: 2, code: "ME-BAG2", displayName: "Bolsa alterna", packagingRole: "unit", materialType: "INDIVIDUAL", unitCost: 0.2 },
-            { id: 3, code: "ME-BOX", displayName: "Caja 6 x 3 lb", packagingRole: "pallet", materialType: "CAJA", defaultQuantityBasis: "per_box", defaultQuantityValue: 1, unitCost: 1 },
-            { id: 4, code: "ME-LBL", displayName: "Etiqueta", packagingRole: "pallet", materialType: "OTRO", defaultQuantityBasis: "per_box", defaultQuantityValue: 2, unitCost: 0.01 },
+            { id: 3, code: "ME-BOX", displayName: "Caja 6 x 3 lb", packagingRole: "pallet", materialType: "CAJA", unitCost: 1 },
+            { id: 4, code: "ME-LBL", displayName: "Etiqueta", packagingRole: "pallet", materialType: "OTRO", unitCost: 0.01 },
             { id: 5, code: "ME-TAR", displayName: "Tarima", packagingRole: "pallet", materialType: "TARIMA", unitCost: 5 },
         ].map(packaging => ({ ...packaging, classification: "specific", isActive: true }))
         rawMaterials = [
@@ -567,8 +567,8 @@ describe("hoja Fórmula: la fórmula del sistema de Legumex por caja", () => {
         await productImportService.confirmProductImport(buffer, preview.previewHash)
         expect(Product.create).toHaveBeenCalledTimes(1)
         expect(ProductRawMaterial.bulkCreate).toHaveBeenCalledWith([
-            { productId: 100, rawMaterialId: 51, poundsPerBox: 1.44, percentage: null, displayOrder: 0, isActive: true },
-            { productId: 100, rawMaterialId: 50, poundsPerBox: 16.56, percentage: null, displayOrder: 1, isActive: true },
+            { productId: 100, rawMaterialId: 51, poundsPerBox: 1.44, displayOrder: 0, isActive: true },
+            { productId: 100, rawMaterialId: 50, poundsPerBox: 16.56, displayOrder: 1, isActive: true },
         ], { transaction })
         expect(UnitMaterial.create).toHaveBeenCalledWith(expect.objectContaining({ packagingId: 1, quantityPerUnit: 1 }), { transaction })
         expect(PalletMaterial.create).toHaveBeenCalledWith(expect.objectContaining({ packagingId: 4, quantityBasis: "per_box", quantityValue: 2 }), { transaction })
@@ -622,12 +622,12 @@ describe("hoja Fórmula: la fórmula del sistema de Legumex por caja", () => {
         await formulaIssue([line("PCS-PIN", 18), line("ME-BAG", 6)], "errors.packaging_association_import.specific_packaging_required")
     })
 
-    it("etiqueta con otra cantidad que el catálogo: manda la fórmula y se avisa", async () => {
+    it("la etiqueta lleva la cantidad por caja de la fórmula (el empaque no guarda consumo)", async () => {
         const buffer = await formulaExcel([line("PCS-PIN", 18), line("ME-LBL", 3)])
         const preview = await productImportService.previewProductImport(buffer)
         expect(preview.issues).toEqual([])
         expect(preview.materials[0]).toMatchObject({ quantityBasis: "per_box", quantity: 3 })
-        expect(preview.warnings).toEqual([expect.objectContaining({ key: "errors.product_formula_import.catalog_difference", params: expect.objectContaining({ code: "ME-LBL", catalog: 2 }) })])
+        expect(preview.warnings).toEqual([])
     })
 
     it("un SKU sin fórmula se crea igual y queda avisado", async () => {

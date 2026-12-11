@@ -263,22 +263,24 @@ describe("explicit pallet alternative consumption rules", () => {
 })
 
 
+// Sin regla explícita, la cantidad sale del TIPO del material (el empaque no guarda consumo, 2026-12-11):
+// caja 1 por caja; tarima 1, esquinero 4, stretch 93.3 por pallet. OTRO (etiquetas) la pide explícita.
 describe("simplified manual pallet consumption", () => {
     beforeEach(() => {
         jest.clearAllMocks()
         mockFindAll.mockResolvedValue([])
         mockCreate.mockImplementation(async values => values)
-        mockAssertRole.mockResolvedValue({ code: "MP-X", packagingRole: "pallet", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4 })
+        mockAssertRole.mockResolvedValue({ code: "MP-X", packagingRole: "pallet", materialType: "ESQUINERO" })
         ;(ProductVariant.findOne as jest.Mock).mockResolvedValue({ boxesPerPallet: 198 })
     })
     const simplified = { productVariantId: 10, packagingId: 5, optionGroupId: null, optionGroup: null, isDefault: false }
-    it.each([["per_box", 1], ["per_pallet", 4], ["per_pallet", 1], ["per_pallet", 93.3]] as const)("copies catalog rule %s/%s to new associations", async (basis, quantity) => {
-        mockAssertRole.mockResolvedValue({ code: "MP-X", defaultQuantityBasis: basis, defaultQuantityValue: String(quantity) })
+    it.each([["CAJA", "per_box", 1], ["ESQUINERO", "per_pallet", 4], ["TARIMA", "per_pallet", 1], ["STRETCH", "per_pallet", 93.3]] as const)("copies the %s type rule %s/%s to new associations", async (materialType, basis, quantity) => {
+        mockAssertRole.mockResolvedValue({ code: "MP-X", materialType })
         await productVariantPalletMaterialService.createProductVariantPalletMaterial(simplified)
         expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ quantityBasis: basis, quantityValue: quantity, optionGroupId: null, isDefault: false }), { transaction: mockTransaction })
     })
-    it("blocks creation when the catalog default is missing", async () => {
-        mockAssertRole.mockResolvedValue({ code: "MP-X", defaultQuantityBasis: null, defaultQuantityValue: null })
+    it("blocks a label (OTRO) without its quantity", async () => {
+        mockAssertRole.mockResolvedValue({ code: "MP-X", materialType: "OTRO" })
         await expect(productVariantPalletMaterialService.createProductVariantPalletMaterial(simplified)).rejects.toMatchObject({ key: "errors.packaging_consumption_missing" })
         expect(mockCreate).not.toHaveBeenCalled()
     })
@@ -287,25 +289,20 @@ describe("simplified manual pallet consumption", () => {
         mockFindOne.mockResolvedValue({ ...simplified, id: 100, quantityBasis: "per_pallet", quantityValue: "7.00", update })
         await productVariantPalletMaterialService.updateProductVariantPalletMaterial(100, simplified)
         expect(update).toHaveBeenCalledWith(expect.objectContaining({ quantityBasis: "per_pallet", quantityValue: 7 }), { transaction: mockTransaction })
-        mockAssertRole.mockResolvedValue({ code: "MP-X", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 5 })
-        await productVariantPalletMaterialService.updateProductVariantPalletMaterial(100, simplified)
-        expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ quantityValue: 7 }), { transaction: mockTransaction })
     })
-    it("uses the new material default when changing material identity", async () => {
+    it("uses the new material's type rule when changing material identity", async () => {
         const update = jest.fn()
         mockFindOne.mockResolvedValue({ ...simplified, id: 100, quantityBasis: "per_pallet", quantityValue: 7, update })
         await productVariantPalletMaterialService.updateProductVariantPalletMaterial(100, { ...simplified, packagingId: 6 })
         expect(update).toHaveBeenCalledWith(expect.objectContaining({ packagingId: 6, quantityValue: 4 }), { transaction: mockTransaction })
     })
-    it("permits an explicit override without changing the global catalog", async () => {
-        const material = { code: "MP-X", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4 }
-        mockAssertRole.mockResolvedValue(material)
+    it("permits an explicit quantity", async () => {
+        mockAssertRole.mockResolvedValue({ code: "MP-X", materialType: "OTRO" })
         await productVariantPalletMaterialService.createProductVariantPalletMaterial({ ...simplified, quantityBasis: "per_pallet", quantityValue: 9 })
-        expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ quantityValue: 9 }), { transaction: mockTransaction })
-        expect(material.defaultQuantityValue).toBe(4)
+        expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ quantityBasis: "per_pallet", quantityValue: 9 }), { transaction: mockTransaction })
     })
     it.each([null, 0, -1, Infinity])("rejects per_box with invalid boxesPerPallet %s", async boxesPerPallet => {
-        mockAssertRole.mockResolvedValue({ code: "MP-X", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 })
+        mockAssertRole.mockResolvedValue({ code: "MP-X", materialType: "CAJA" })
         ;(ProductVariant.findOne as jest.Mock).mockResolvedValue({ boxesPerPallet })
         await expect(productVariantPalletMaterialService.createProductVariantPalletMaterial(simplified)).rejects.toMatchObject({ key: "errors.pallet_boxes_required" })
         expect(mockCreate).not.toHaveBeenCalled()
@@ -319,7 +316,7 @@ describe("pallet kit: a SKU that uses it cannot repeat tarima, esquineros or str
         mockCreate.mockImplementation(async values => values)
     })
     it.each(["TARIMA", "ESQUINERO", "STRETCH"])("rejects %s on a kit SKU and accepts it on a SKU with its own palletizing", async materialType => {
-        mockAssertRole.mockResolvedValue({ id: 5, code: "M-5", materialType, defaultQuantityBasis: "per_pallet", defaultQuantityValue: 1 })
+        mockAssertRole.mockResolvedValue({ id: 5, code: "M-5", materialType })
         jest.mocked(ProductVariant.findOne).mockResolvedValue({ id: 10, usesPalletKit: true, boxesPerPallet: 198 } as never)
         await expect(productVariantPalletMaterialService.createProductVariantPalletMaterial(BASE_INPUT)).rejects.toMatchObject({ statusCode: 422, key: "errors.pallet_material_in_kit" })
         expect(mockCreate).not.toHaveBeenCalled()
@@ -330,7 +327,7 @@ describe("pallet kit: a SKU that uses it cannot repeat tarima, esquineros or str
     it("other pallet types (caja, otro) are allowed on a kit SKU", async () => {
         jest.mocked(ProductVariant.findOne).mockResolvedValue({ id: 10, usesPalletKit: true, boxesPerPallet: 198 } as never)
         for (const materialType of ["CAJA", "OTRO"]) {
-            mockAssertRole.mockResolvedValue({ id: 5, code: "M-5", materialType, defaultQuantityBasis: "per_pallet", defaultQuantityValue: 1 })
+            mockAssertRole.mockResolvedValue({ id: 5, code: "M-5", materialType })
             await productVariantPalletMaterialService.createProductVariantPalletMaterial(BASE_INPUT)
         }
         expect(mockCreate).toHaveBeenCalledTimes(2)

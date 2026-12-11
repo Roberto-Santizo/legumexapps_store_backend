@@ -1,40 +1,50 @@
 import type { Transaction } from "sequelize"
 import { AppError } from "../../../shared/errors/AppError"
 import Packaging from "../../packaging/models/Packaging.model"
-import { PALLET_KIT_TYPES, isPalletKitType, type PalletKitType } from "../../packaging/constants/packagingMaterialType.constant"
+import { PALLET_KIT_TYPES, isPalletKitType, typePalletConsumption, type PalletKitType } from "../../packaging/constants/packagingMaterialType.constant"
 import PalletKitMaterial from "../models/PalletKitMaterial.model"
 import Client from "../../client/models/Client.model"
 import { buildPalletMaterialLine } from "../../pricing/services/quoteCostLines"
 import { toDecimal } from "../../../shared/utils/money.util"
 import { packagingNames } from "../../../shared/utils/packagingName.util"
 
-// Kit materials are generic, active pallet materials of a kit type with a usable cost and catalog consumption.
+// Kit materials are generic, active pallet materials of a kit type with a usable cost.
 function usableKitMaterial(material: Packaging | undefined | null): material is Packaging {
     return !!material && material.isActive && material.classification === "generic" && material.packagingRole === "pallet" && isPalletKitType(material.materialType)
         && material.unitCost != null && Number.isFinite(Number(material.unitCost)) && Number(material.unitCost) >= 0
-        && material.defaultQuantityBasis === "per_pallet" && Number(material.defaultQuantityValue) > 0
 }
+
+// A kit material carries the quantity per pallet its kit row fixes (2026-12-11): the packaging keeps no consumption.
+export type KitMaterial = Packaging & { kitQuantityPerPallet: number }
+type KitRow = Pick<PalletKitMaterial, "packaging" | "palletClientIds" | "quantityPerPallet">
+function usableKitRow(row: KitRow) {
+    return usableKitMaterial(row.packaging) && Number(row.quantityPerPallet) > 0
+}
+const kitMaterial = (row: KitRow): KitMaterial => Object.assign(row.packaging, { kitQuantityPerPallet: Number(row.quantityPerPallet) })
+
+// The default per-pallet amount offered when a material joins the kit; the administrator can change it there.
+export const defaultKitQuantity = (type: PalletKitType) => typePalletConsumption(type)!.quantityValue
 
 // The kit by type (TARIMA, ESQUINERO, STRETCH). A type may have several materials (e.g. wooden or cardboard
 // corner boards): with one it is included automatically, with several the representative chooses which one.
-export async function loadPalletKit(transaction?: Transaction, clientId?: number | null): Promise<{ type: PalletKitType; options: Packaging[] }[]> {
+export async function loadPalletKit(transaction?: Transaction, clientId?: number | null): Promise<{ type: PalletKitType; options: KitMaterial[] }[]> {
     const rows = await PalletKitMaterial.findAll({ include: [{ model: Packaging, as: "packaging" }], order: [["id", "ASC"]], transaction })
     return kitForClient(rows, clientId)
 }
 
-export function kitForClient(rows: Pick<PalletKitMaterial, "packaging" | "palletClientIds">[], clientId?: number | null) {
+export function kitForClient(rows: KitRow[], clientId?: number | null) {
     const configured = rows.some(row => row.packaging?.materialType === "TARIMA" && row.palletClientIds?.length === 0)
     const exception = clientId == null ? undefined : rows.find(row => row.packaging?.materialType === "TARIMA" && row.palletClientIds?.includes(clientId))
     const selected = exception ?? rows.find(row => row.packaging?.materialType === "TARIMA" && row.palletClientIds?.length === 0)
-    const materials = rows.filter(row => row.packaging?.materialType !== "TARIMA" || !configured || row === selected).map(row => row.packaging).filter(usableKitMaterial)
+    const materials = rows.filter(row => row.packaging?.materialType !== "TARIMA" || !configured || row === selected).filter(usableKitRow).map(kitMaterial)
     return PALLET_KIT_TYPES.map(type => ({ type, options: materials.filter(material => material.materialType === type) }))
 }
 
 export type PalletKitSelection = { type: PalletKitType; packagingId: number }
 
 // One material per kit type for a quote: the only one, or the representative's choice when there are several.
-// The quantity is never chosen: it is the type's catalog consumption.
-export function resolvePalletKit(kit: { type: PalletKitType; options: Packaging[] }[], selections: PalletKitSelection[] = []) {
+// The quantity is never chosen: it is the kit's own per-pallet amount, set by the administration.
+export function resolvePalletKit(kit: { type: PalletKitType; options: KitMaterial[] }[], selections: PalletKitSelection[] = []) {
     if (kit.some(part => !part.options.length)) throw new AppError(422, "errors.pallet_kit_missing")
     if (new Set(selections.map(choice => choice.type)).size !== selections.length) throw new AppError(422, "errors.pallet_kit_selection")
     return kit.map(({ type, options }) => {
@@ -48,22 +58,23 @@ export function resolvePalletKit(kit: { type: PalletKitType; options: Packaging[
 
 export const palletKitLabel = (language: "es" | "en") => language === "en" ? "Pallet kit" : "Kit de paletizado"
 
-// Cost lines of the chosen kit materials: quantity per pallet from the type, times the pallets requested.
-export function palletKitLines(kit: { type: PalletKitType; options: Packaging[] }[], selections: PalletKitSelection[] | undefined, requestedPallets: number, language: "es" | "en") {
+// Cost lines of the chosen kit materials: the kit's quantity per pallet, times the pallets requested.
+export function palletKitLines(kit: { type: PalletKitType; options: KitMaterial[] }[], selections: PalletKitSelection[] | undefined, requestedPallets: number, language: "es" | "en") {
     return resolvePalletKit(kit, selections).map(({ material, chosen }) => ({ material, chosen,
-        line: buildPalletMaterialLine(material.id!, material, palletKitLabel(language), toDecimal(material.defaultQuantityValue).toString(), requestedPallets) }))
+        line: buildPalletMaterialLine(material.id!, material, palletKitLabel(language), toDecimal(material.kitQuantityPerPallet).toString(), requestedPallets) }))
 }
 
 // What the representative sees: a type with one material is included, with several they choose one.
 const KIT_TYPE_LABELS: Record<PalletKitType, Record<"es" | "en", string>> = { TARIMA: { es: "Tarima", en: "Pallet" }, ESQUINERO: { es: "Esquinero", en: "Corner boards" }, STRETCH: { es: "Stretch", en: "Stretch film" } }
-export function palletKitOptions(kit: { type: PalletKitType; options: Packaging[] }[], language: "es" | "en") {
+export function palletKitOptions(kit: { type: PalletKitType; options: KitMaterial[] }[], language: "es" | "en") {
     return kit.map(({ type, options }) => ({ type, group: KIT_TYPE_LABELS[type][language],
         options: options.map(option => ({ id: option.id!, packagingId: option.id!, ...packagingNames(option), isDefault: false })) }))
 }
 
 async function getKit() {
     const rows = await PalletKitMaterial.findAll({ include: [{ model: Packaging, as: "packaging" }], order: [["id", "DESC"]] })
-    const kit = PALLET_KIT_TYPES.map(type => ({ type, materials: rows.map(row => row.packaging).filter(usableKitMaterial).filter(material => material.materialType === type) }))
+    const kit = PALLET_KIT_TYPES.map(type => ({ type, materials: rows.filter(usableKitRow).map(kitMaterial).filter(material => material.materialType === type)
+        .map(material => ({ ...(typeof material.toJSON === "function" ? material.toJSON() : material), kitQuantityPerPallet: material.kitQuantityPerPallet })) }))
     const overrides = rows.flatMap(row => (row.palletClientIds ?? []).map(clientId => ({ clientId, packagingId: row.packaging.id })))
     // Nombre del cliente en cada regla: así quien solo puede ver el kit sabe qué tarima usa cada cliente.
     const names = overrides.length
@@ -83,7 +94,7 @@ async function setPalletRules(input: { defaultPackagingId: number; overrides: { 
         await PalletKitMaterial.sequelize!.query("SELECT pg_advisory_xact_lock(174227, 2)", { transaction })
         const rows = await PalletKitMaterial.findAll({ include: [{ model: Packaging, as: "packaging" }], transaction })
         const ids = [input.defaultPackagingId, ...input.overrides.map(row => row.packagingId)]
-        if (ids.some(id => !rows.some(row => row.packagingId === id && usableKitMaterial(row.packaging) && row.packaging.materialType === "TARIMA"))) throw new AppError(422, "errors.pallet_kit_material_invalid")
+        if (ids.some(id => !rows.some(row => row.packagingId === id && usableKitRow(row) && row.packaging.materialType === "TARIMA"))) throw new AppError(422, "errors.pallet_kit_material_invalid")
         const clients = await Client.findAll({ attributes: ["id"], where: { id: input.overrides.map(row => row.clientId), isActive: true }, transaction })
         if (clients.length !== input.overrides.length) throw new AppError(422, "errors.pallet_kit_client_invalid")
         for (const row of rows.filter(row => row.packaging.materialType === "TARIMA")) {
@@ -104,11 +115,18 @@ async function listCandidates() {
     return materials.filter(material => !taken.has(material.id!) && usableKitMaterial(material))
 }
 
-async function addMaterial(packagingId: number) {
+async function addMaterial(packagingId: number, quantityPerPallet?: number) {
     const material = await Packaging.findByPk(packagingId)
     if (!usableKitMaterial(material)) throw new AppError(422, "errors.pallet_kit_material_invalid")
     if (await PalletKitMaterial.findOne({ where: { packagingId } })) throw new AppError(409, "errors.pallet_kit_material_duplicate")
-    await PalletKitMaterial.create({ packagingId })
+    await PalletKitMaterial.create({ packagingId, quantityPerPallet: quantityPerPallet ?? defaultKitQuantity(material.materialType as PalletKitType) })
+    return getKit()
+}
+
+// Only the kit administration changes how much of a material each pallet carries.
+async function setQuantity(packagingId: number, quantityPerPallet: number) {
+    const [updated] = await PalletKitMaterial.update({ quantityPerPallet }, { where: { packagingId } })
+    if (!updated) throw new AppError(404, "errors.pallet_kit_material_not_found")
     return getKit()
 }
 
@@ -123,4 +141,4 @@ async function removeMaterial(packagingId: number) {
     return getKit()
 }
 
-export const palletKitService = { getKit, listCandidates, addMaterial, removeMaterial, ruleClients, setPalletRules }
+export const palletKitService = { getKit, listCandidates, addMaterial, removeMaterial, ruleClients, setPalletRules, setQuantity }

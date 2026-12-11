@@ -10,8 +10,7 @@ describe.each([createPackagingSchema, updatePackagingSchema, importLegacyPackagi
         { mediumVolumeUnitCost: 0.10 }, { highVolumeUnitCost: 0 },
         { ...tiers, mediumVolumeUnitCost: 0.12, highVolumeUnitCost: 0.12 },
         { ...tiers, mediumVolumeUnitCost: null, highVolumeUnitCost: null },
-        { mediumVolumeMinimumQuantity: 25000, highVolumeMinimumQuantity: 50000, mediumVolumeUnitCost: 0.1, highVolumeUnitCost: 0.08 },
-    ])("accepts configured upper bounds, optional costs and legacy references %j", prices => {
+    ])("accepts configured upper bounds and optional costs %j", prices => {
         expect(schema.safeParse({ ...base, ...prices }).success).toBe(true)
     })
     test.each([
@@ -19,7 +18,7 @@ describe.each([createPackagingSchema, updatePackagingSchema, importLegacyPackagi
         { ...tiers, mediumVolumeMaximumQuantity: 5000 }, { ...tiers, mediumVolumeMaximumQuantity: 4000 },
         { ...tiers, mediumVolumeMaximumQuantity: Infinity }, { ...tiers, mediumVolumeMaximumQuantity: 25000.001 },
         { ...tiers, mediumVolumeUnitCost: -0.1 }, { ...tiers, highVolumeUnitCost: 0.1234567890123 },
-        { ...tiers, highVolumeUnitCost: NaN }, { mediumVolumeMinimumQuantity: 4000 },
+        { ...tiers, highVolumeUnitCost: NaN }, { mediumVolumeMaximumQuantity: 4000 },
     ])("rejects invalid prices and unordered inclusive limits %j", prices => {
         expect(schema.safeParse({ ...base, ...prices }).success).toBe(false)
     })
@@ -31,10 +30,10 @@ describe.each([createPackagingSchema, updatePackagingSchema, importLegacyPackagi
     })
 })
 
-test("approved defaults, legacy references and explicit upper bounds have deterministic precedence", () => {
+test("approved defaults and explicit upper bounds have deterministic precedence", () => {
     expect(getPackagingVolumeLimits({})).toEqual({ low: 5000, medium: 25000, high: null, fourth: null })
-    expect(getPackagingVolumeLimits({ lowVolumeMaximumQuantity: 6000, mediumVolumeMinimumQuantity: 30000 })).toEqual({ low: 6000, medium: 30000, high: null, fourth: null })
-    expect(getPackagingVolumeLimits({ mediumVolumeMaximumQuantity: 28000, mediumVolumeMinimumQuantity: 30000 })).toEqual({ low: 5000, medium: 28000, high: null, fourth: null })
+    expect(getPackagingVolumeLimits({ lowVolumeMaximumQuantity: 6000, mediumVolumeMaximumQuantity: 30000 })).toEqual({ low: 6000, medium: 30000, high: null, fourth: null })
+    expect(getPackagingVolumeLimits({ mediumVolumeMaximumQuantity: 28000 })).toEqual({ low: 5000, medium: 28000, high: null, fourth: null })
 })
 
 describe.each([createPackagingSchema, updatePackagingSchema, importLegacyPackagingSchema])("four-tier contract (%#)", schema => {

@@ -72,7 +72,7 @@ export async function calculateCatalogQuote(input: CatalogQuoteInput, language: 
     const intermediateMaterials = intermediate.map(row => buildIntermediateMaterialLine(row.packagingId, row.usedIntermediateMaterial, row.optionGroup, variant.unitsPerIntermediatePackage, totalUnits))
     const configuredPalletMaterials = pallet.map(row => buildPalletMaterialLine(row.packagingId, row.usedPalletMaterial, row.optionGroup, toDecimal(row.quantityValue).times(row.quantityBasis === "per_box" ? variant.boxesPerPallet : 1).toString(), input.requestedPallets))
     const kitLabel = palletKitLabel(language)
-    const kitLines = palletKit.map(({ material }) => buildPalletMaterialLine(material.id!, material, kitLabel, toDecimal(material.defaultQuantityValue).toString(), input.requestedPallets))
+    const kitLines = palletKit.map(({ material }) => buildPalletMaterialLine(material.id!, material, kitLabel, toDecimal(material.kitQuantityPerPallet).toString(), input.requestedPallets))
     const palletMaterials = [...configuredPalletMaterials, ...kitLines]
     const processingCosts = await buildPerWeightProcessingCostLines(weight, totalUnits, language, transaction)
     // Un producto nuevo no tiene SKU ni forma de surtido propia: sale desde bodega (con reempaque) si la mezcla
@@ -118,11 +118,11 @@ export async function calculateCatalogQuote(input: CatalogQuoteInput, language: 
             ...packagingSnapshot(intermediate, "intermediate", index => intermediate[index].usedIntermediateMaterial),
             ...packagingSnapshot(pallet, "pallet", index => pallet[index].usedPalletMaterial),
             ...palletKit.map(({ material, chosen }, index) => ({ sourceAssociationId: null, packagingId: material.id!, ...packagingNames(material), level: "pallet" as const, optionGroupId: null, optionGroup: kitLabel, selectionOrigin: chosen ? "customer" : "included",
-                quantityBasis: "per_pallet", quantityValue: Number(material.defaultQuantityValue), effectiveQuantity: toDecimal(kitLines[index].quantityPerPallet).times(input.requestedPallets).toNumber(), unitCost: kitLines[index].unitCost, lineTotal: kitLines[index].lineTotal })),
+                quantityBasis: "per_pallet", quantityValue: material.kitQuantityPerPallet, effectiveQuantity: toDecimal(kitLines[index].quantityPerPallet).times(input.requestedPallets).toNumber(), unitCost: kitLines[index].unitCost, lineTotal: kitLines[index].lineTotal })),
         ], quantity: { requestedPallets: input.requestedPallets, totalUnits, totalBoxes: input.requestedPallets * variant.boxesPerPallet, totalWeightGrams: toDecimal(weight).times(totalUnits).toString() },
         costs: { currency: "USD", calculationPolicyVersion: "shared-v1", ...subtotals, percentageCostTotal, processingCosts, palletCosts, deliveryTerm, fulfillment, repacking, percentageCosts, totalCost } }
     // Capture all offered packaging dependencies, not only the selected alternative.
-    const version = digest({ snapshot, configuration: profile, palletKit: kit.map(part => ({ type: part.type, options: part.options.map(material => ({ id: material.id, cost: decimalString(material.unitCost), basis: material.defaultQuantityBasis, quantity: decimalString(material.defaultQuantityValue) })) })), rawDependencies: selected.map(raw => ({ id: raw.id, cost: decimalString(raw.costPerUnit), type: raw.ingredientType, factor: decimalString(raw.costUnit.baseFactor) })) })
+    const version = digest({ snapshot, configuration: profile, palletKit: kit.map(part => ({ type: part.type, options: part.options.map(material => ({ id: material.id, cost: decimalString(material.unitCost), basis: "per_pallet", quantity: decimalString(material.kitQuantityPerPallet) })) })), rawDependencies: selected.map(raw => ({ id: raw.id, cost: decimalString(raw.costPerUnit), type: raw.ingredientType, factor: decimalString(raw.costUnit.baseFactor) })) })
     const configuration = { deliveryTerm, subCategoryId: subCategory.id, presentationId: variant.presentationId, requestedPallets: input.requestedPallets, destinationId: null,
         rawMaterialMix: input.rawMaterialMix, ingredients: [], pallet: { boxesPerPallet: variant.boxesPerPallet, bagsPerBox: variant.bagsPerBox, unitsPerIntermediatePackage: variant.unitsPerIntermediatePackage ?? null },
         packaging: {

@@ -38,7 +38,7 @@ import { ContentLanguage, DEFAULT_CONTENT_LANGUAGE, pickTranslatedName } from ".
 import { toDecimal, sumMoney } from "../../../shared/utils/money.util"
 import { normalizeOptionGroup } from "../../../shared/utils/optionGroup.util"
 import Decimal from "decimal.js"
-import { displayPounds, hasPounds, recipePoundsCheck, recipeRowPercentage } from "../../../shared/utils/recipePounds.util"
+import { displayPounds, recipePoundsCheck, recipeRowPercentage } from "../../../shared/utils/recipePounds.util"
 import {
     assertFixedPackaging,
     assertPackagingQuantity,
@@ -76,7 +76,7 @@ export type AdminQuoteInput = CalculateQuoteInput & { order: QuoteOrderIdentity 
 
 // Receta del producto, fijada por el admin; el cliente nunca puede alterarla. Desde 2026-12-10 cada fila guarda sus
 // LIBRAS POR CAJA (como la fórmula del sistema de Legumex) y el % del peso neto se deriva sin redondear con el SKU
-// cotizado (recipeRowPercentage); filas anteriores conservan su %. Sin materias primas activas se devuelve $0 sin
+// cotizado (recipeRowPercentage); el % no se guarda. Sin materias primas activas se devuelve $0 sin
 // exigir peso neto ni que cuadre, para no romper variantes cuya receta aún no está cargada.
 function buildFixedPercentageRawMaterials(
     productRawMaterials: ProductRawMaterial[],
@@ -109,19 +109,16 @@ function buildFixedPercentageRawMaterials(
             totalUnitsDecimal,
             language
         )
-        return hasPounds(productRawMaterial) ? { ...line, poundsPerBox: Number(productRawMaterial.poundsPerBox) } : line
+        return { ...line, poundsPerBox: Number(productRawMaterial.poundsPerBox) }
     })
 
-    // Autoritativo: acá SÍ debe cuadrar (± tolerancia) porque se está cotizando de verdad. Receta en libras: la
-    // suma debe dar el peso de la caja; el mensaje lo dice en libras. Receta anterior: los % deben sumar 100.
+    // Autoritativo: acá SÍ debe cuadrar (± tolerancia) porque se está cotizando de verdad: la suma de libras debe
+    // dar el peso de la caja; el mensaje lo dice en libras.
     if (percentageTotal.minus(100).abs().greaterThan(MIX_PERCENTAGE_TOLERANCE)) {
-        if (productRawMaterials.some(hasPounds)) {
-            const check = recipePoundsCheck(productRawMaterials, bagsPerBox, netWeightGrams)
-            throw new AppError(422, "errors.fixed_recipe_pounds_must_match_box", {
-                totalPounds: displayPounds(check.totalPounds), boxPounds: displayPounds(check.boxPounds ?? new Decimal(0)),
-            })
-        }
-        throw new AppError(422, "errors.fixed_recipe_percentage_must_total_100", { percentageTotal: percentageTotal.toDecimalPlaces(2).toNumber() })
+        const check = recipePoundsCheck(productRawMaterials, bagsPerBox, netWeightGrams)
+        throw new AppError(422, "errors.fixed_recipe_pounds_must_match_box", {
+            totalPounds: displayPounds(check.totalPounds), boxPounds: displayPounds(check.boxPounds ?? new Decimal(0)),
+        })
     }
 
     return rawMaterials
@@ -495,6 +492,7 @@ interface QuotableFixedRawMaterial {
     rawMaterialId: number
     displayName: string
     percentage: number
+    // Solo productos en libras; los jugos van en litros y no lo traen.
     poundsPerBox?: number
 }
 
@@ -613,7 +611,7 @@ async function listQuotableProducts(language: ContentLanguage = DEFAULT_CONTENT_
                     rawMaterialId: productRawMaterial.rawMaterialId,
                     displayName: pickTranslatedName(productRawMaterial.usedRawMaterial?.displayName ?? "", productRawMaterial.usedRawMaterial?.translations, language),
                     percentage: percentage ? percentage.toDecimalPlaces(2).toNumber() : 0,
-                    ...(hasPounds(productRawMaterial) ? { poundsPerBox: Number(productRawMaterial.poundsPerBox) } : {}),
+                    poundsPerBox: Number(productRawMaterial.poundsPerBox),
                 }
             }),
             variants: (plain.productVariants ?? []).map((variant: ProductVariant) => ({

@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs"
 import { addImportValidation, writeWorkbookToBuffer } from "../../../shared/utils/excelImport.util"
-import { CLASSIFICATION_LABELS, MAX_PACKAGING_IMPORT_ROWS, PACKAGING_IMPORT_COLUMNS, PACKAGING_ROLE_LABELS, QUANTITY_BASIS_LABELS, type PackagingImportField } from "../constants/packagingImport.constant"
+import { CLASSIFICATION_LABELS, MAX_PACKAGING_IMPORT_ROWS, PACKAGING_IMPORT_COLUMNS, PACKAGING_ROLE_LABELS, type PackagingImportField } from "../constants/packagingImport.constant"
 import { PACKAGING_MATERIAL_TYPES } from "../constants/packagingMaterialType.constant"
 
 // Libro de carga masiva de materiales de empaque: Instrucciones → Empaques (la única hoja que se importa, vacía)
@@ -12,17 +12,17 @@ const LAST_ROW = MAX_PACKAGING_IMPORT_ROWS + 1
 const COST_FORMAT = "#,##0.00########"
 const QUANTITY_FORMAT = "#,##0.##"
 
-type Group = "identity" | "type" | "consumption" | "volume"
+type Group = "identity" | "type" | "volume"
 const GROUPS: Record<Group, { title: string; color: string }> = {
     identity: { title: "1. Identificación", color: BRAND },
     type: { title: "2. Tipo de material", color: "2F5D8A" },
-    consumption: { title: "3. Consumo (solo tipo OTRO)", color: "8A5A1F" },
-    volume: { title: "4. Costos por volumen (USD)", color: "5B3F8C" },
+    volume: { title: "3. Costos por volumen (USD)", color: "5B3F8C" },
 }
 
 interface TemplateColumn { field: PackagingImportField; group: Group; width: number; required: string; note: string; format?: string }
 
-// Orden de la plantilla: identificar el material, decir qué es, cómo se consume y cuánto cuesta (cada costo junto a su límite).
+// Orden de la plantilla: identificar el material, decir qué es y cuánto cuesta (cada costo junto a su límite). El empaque no
+// guarda consumo: lo dice la fórmula del SKU, y la cantidad por pallet del kit se fija en Kit de paletizado (2026-12-11).
 const COLUMNS: TemplateColumn[] = [
     { field: "classification", group: "identity", width: 22, required: "Opcional (vacío = Específico de cliente)", note: "Específico de cliente: material de los productos de un cliente. Genérico: material para configuraciones genéricas de productos nuevos." },
     { field: "code", group: "identity", width: 16, required: "Obligatorio en Específico · vacío en Genérico", note: "Código interno del material, único. En Genérico déjelo vacío: el sistema asigna GEN-IND-0001 (individual), GEN-INT-0001 (intermedio) o GEN-PAL-0001 (paletización)." },
@@ -30,8 +30,6 @@ const COLUMNS: TemplateColumn[] = [
     { field: "displayNameEn", group: "identity", width: 32, required: "Obligatorio", note: "Nombre en inglés (se usa en documentos para el cliente)." },
     { field: "packagingRole", group: "type", width: 34, required: "Obligatorio", note: `Nivel del empaque: ${Object.values(PACKAGING_ROLE_LABELS).join(", ")}.` },
     { field: "materialType", group: "type", width: 18, required: "Obligatorio en paletización", note: "Paletización: CAJA, TARIMA, ESQUINERO, STRETCH u OTRO. Individual = INDIVIDUAL e intermedio = INTERMEDIO (o vacío). No se deduce del nombre." },
-    { field: "defaultQuantityBasis", group: "consumption", width: 18, required: "Solo tipo OTRO", note: "Por caja o Por pallet. Complete Base y Cantidad juntas, o deje ambas vacías." },
-    { field: "defaultQuantityValue", group: "consumption", width: 18, required: "Solo tipo OTRO", note: "Cantidad positiva que se consume por caja o por pallet. Ejemplo: etiqueta de caja = Por caja, 1.", format: QUANTITY_FORMAT },
     { field: "unitCost", group: "volume", width: 16, required: "Obligatorio", note: "Costo por unidad en USD (stretch: costo por metro). Genérico: es su único costo.", format: COST_FORMAT },
     { field: "lowVolumeMaximumQuantity", group: "volume", width: 15, required: "Opcional (vacío = 5,000)", note: "Hasta esta cantidad (incluida) se usa el Costo tramo 1.", format: QUANTITY_FORMAT },
     { field: "mediumVolumeUnitCost", group: "volume", width: 16, required: "Opcional", note: "Costo para más del Límite tramo 1 y hasta el Límite tramo 2. Vacío = usa el costo del tramo anterior.", format: COST_FORMAT },
@@ -74,7 +72,6 @@ function dataSheet(workbook: ExcelJS.Workbook) {
     list(sheet, "classification", Object.values(CLASSIFICATION_LABELS), "Clasificación")
     list(sheet, "packagingRole", Object.values(PACKAGING_ROLE_LABELS), "Rol del material")
     list(sheet, "materialType", PACKAGING_MATERIAL_TYPES, "Tipo de material")
-    list(sheet, "defaultQuantityBasis", Object.values(QUANTITY_BASIS_LABELS), "Base de consumo")
 }
 
 type Example = Partial<Record<PackagingImportField, string | number>>
@@ -87,8 +84,7 @@ export const PACKAGING_TEMPLATE_EXAMPLES: Example[] = [
     specific({ code: "TAR-001", displayName: "Tarima", displayNameEn: "Pallet", packagingRole: PACKAGING_ROLE_LABELS.pallet, materialType: "TARIMA", unitCost: 0 }),
     specific({ code: "ESQ-001", displayName: "Esquinero", displayNameEn: "Corner protector", packagingRole: PACKAGING_ROLE_LABELS.pallet, materialType: "ESQUINERO", unitCost: 0 }),
     specific({ code: "STR-001", displayName: "Stretch", displayNameEn: "Stretch film", packagingRole: PACKAGING_ROLE_LABELS.pallet, materialType: "STRETCH", unitCost: 0 }),
-    specific({ code: "ETQ-001", displayName: "Etiqueta de caja", displayNameEn: "Box label", packagingRole: PACKAGING_ROLE_LABELS.pallet, materialType: "OTRO",
-        defaultQuantityBasis: QUANTITY_BASIS_LABELS.per_box, defaultQuantityValue: 1, unitCost: 0.05 }),
+    specific({ code: "ETQ-001", displayName: "Etiqueta de caja", displayNameEn: "Box label", packagingRole: PACKAGING_ROLE_LABELS.pallet, materialType: "OTRO", unitCost: 0.05 }),
     { classification: CLASSIFICATION_LABELS.generic, displayName: "Bolsa genérica con zipper", displayNameEn: "Generic zipper bag", packagingRole: PACKAGING_ROLE_LABELS.unit, materialType: "INDIVIDUAL", unitCost: 0.1 },
 ]
 
@@ -146,15 +142,15 @@ function instructionsSheet(workbook: ExcelJS.Workbook) {
             .map(column => [PACKAGING_IMPORT_COLUMNS[column.field].header, column.required, column.note]), GROUPS[group].color)
     }
 
-    section("Tipos de material y su consumo")
-    table(["Tipo de material", "Rol del material", "Consumo"], [
-        ["INDIVIDUAL", PACKAGING_ROLE_LABELS.unit, "Se define al asociar el material al SKU."],
-        ["INTERMEDIO", PACKAGING_ROLE_LABELS.intermediate, "Se define al asociar el material al SKU."],
+    section("Tipos de material y dónde se define cuánto se usa")
+    table(["Tipo de material", "Rol del material", "Cantidad"], [
+        ["INDIVIDUAL", PACKAGING_ROLE_LABELS.unit, "En la fórmula del SKU (unidades por caja)."],
+        ["INTERMEDIO", PACKAGING_ROLE_LABELS.intermediate, "Sale de Unidades por empaque intermedio del SKU."],
         ["CAJA", PACKAGING_ROLE_LABELS.pallet, "1 por caja (fijo)."],
-        ["TARIMA", PACKAGING_ROLE_LABELS.pallet, "1 por pallet (fijo)."],
-        ["ESQUINERO", PACKAGING_ROLE_LABELS.pallet, "4 por pallet (fijo)."],
-        ["STRETCH", PACKAGING_ROLE_LABELS.pallet, "93.3 metros por pallet (fijo). El costo es por metro."],
-        ["OTRO", PACKAGING_ROLE_LABELS.pallet, "Usted lo define con Base de consumo y Cantidad de consumo, o lo deja vacío."],
+        ["TARIMA", PACKAGING_ROLE_LABELS.pallet, "Por pallet, en Kit de paletizado (1 al agregarla)."],
+        ["ESQUINERO", PACKAGING_ROLE_LABELS.pallet, "Por pallet, en Kit de paletizado (4 al agregarlo)."],
+        ["STRETCH", PACKAGING_ROLE_LABELS.pallet, "Metros por pallet, en Kit de paletizado (93.3 al agregarlo). El costo es por metro."],
+        ["OTRO", PACKAGING_ROLE_LABELS.pallet, "En la fórmula del SKU (por ejemplo, 2 etiquetas por caja)."],
     ])
 
     section("Costos por volumen (solo materiales Específicos)")

@@ -12,43 +12,36 @@ import { createPackagingSchema, updatePackagingSchema } from "../schemas/packagi
 import { BulkImportError } from "../../../shared/errors/AppError"
 import { normalizeImportText as normalize } from "../../../shared/utils/excelImport.util"
 const base = { displayNameEn: "Material", code: "LEG-001", displayName: "Material", packagingRole: "unit" as const, unitCost: 0.1234 }
-it.each([ ["CAJA", "per_box", 1], ["TARIMA", "per_pallet", 1], ["ESQUINERO", "per_pallet", 4], ["STRETCH", "per_pallet", 93.3] ] as const)("resolves individual %s consumption on the server for create and edit", async (materialType, basis, quantity) => {
-    const input = { ...base, classification: "specific" as const, packagingRole: "pallet" as const, materialType, defaultQuantityBasis: "per_pallet" as const, defaultQuantityValue: 999 }
-    await packagingService.createPackaging(input)
+// El empaque guarda solo su tipo: la cantidad la dicen la fórmula, la asociación o el Kit de paletizado (2026-12-11).
+it.each(["CAJA", "TARIMA", "ESQUINERO", "STRETCH"] as const)("stores %s with its type and no consumption on create and edit", async materialType => {
+    const raw = { ...base, classification: "specific" as const, packagingRole: "pallet" as const, materialType, defaultQuantityBasis: "per_pallet", defaultQuantityValue: 999 }
+    await packagingService.createPackaging(createPackagingSchema.parse(raw))
     const update = jest.fn()
     jest.mocked(Packaging.findOne).mockResolvedValueOnce({ id: 1, update } as unknown as Packaging).mockResolvedValueOnce(null)
-    await packagingService.updatePackaging(1, input)
-    expect(Packaging.create).toHaveBeenCalledWith(expect.objectContaining({ defaultQuantityBasis: basis, defaultQuantityValue: quantity }))
-    expect(update).toHaveBeenCalledWith(expect.objectContaining({ defaultQuantityBasis: basis, defaultQuantityValue: quantity }), { transaction: {} })
+    await packagingService.updatePackaging(1, updatePackagingSchema.parse(raw))
     for (const mock of [Packaging.create, update]) {
-        expect(jest.mocked(mock).mock.calls[0][0]).toHaveProperty("materialType", materialType)
+        const written = jest.mocked(mock).mock.calls[0][0]
+        expect(written).toHaveProperty("materialType", materialType)
+        expect(written).not.toHaveProperty("defaultQuantityBasis")
+        expect(written).not.toHaveProperty("defaultQuantityValue")
     }
 })
 const PALLET = "Material de paletización"
 const UNIT = "Empaque individual"
 const row = (values: Record<string, string | number | null>) => ({ "Código": base.code, "Nombre": base.displayName, "Rol del material": UNIT, "Costo tramo 1 (USD)": base.unitCost, ...values })
-it.each([
-    ["CAJA", "per_box", 1], ["TARIMA", "per_pallet", 1],
-    ["ESQUINERO", "per_pallet", 4], ["STRETCH", "per_pallet", 93.3],
-])("assigns fixed consumption for %s without interpreting the material name", async (type, basis, quantity) => {
+it.each(["CAJA", "TARIMA", "ESQUINERO", "STRETCH"])("imports %s with its declared type, without interpreting the material name", async type => {
     await packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([row({ "Nombre": "Nombre sin significado", "Rol del material": PALLET, "Tipo de material": type })]))
-    expect(Packaging.bulkCreate).toHaveBeenCalledWith([expect.objectContaining({ defaultQuantityBasis: basis, defaultQuantityValue: quantity })])
+    expect(Packaging.bulkCreate).toHaveBeenCalledWith([expect.objectContaining({ materialType: type })])
+    expect(jest.mocked(Packaging.bulkCreate).mock.calls[0][0][0]).not.toHaveProperty("defaultQuantityBasis")
 })
 it.each(["", "INTERMEDIO", "INDIVIDUAL", "OTRO PALETIZACIÓN"])("rejects missing or incompatible pallet type %s without writes", async type => {
     await expect(packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([row({ "Nombre": "Tarima", "Rol del material": PALLET, "Tipo de material": type })]))).rejects.toBeInstanceOf(BulkImportError)
     expect(Packaging.bulkCreate).not.toHaveBeenCalled()
 })
-it("imports a box label with its own cost and explicit OTHER catalog consumption", async () => {
-    await packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([row({ "Nombre": "Box label", "Rol del material": PALLET, "Costo tramo 1 (USD)": 0.05, "Tipo de material": "OTRO", "Base de consumo": "Por caja", "Cantidad de consumo": 2 })]))
-    expect(Packaging.bulkCreate).toHaveBeenCalledWith([expect.objectContaining({ materialType: "OTRO", unitCost: 0.05, defaultQuantityBasis: "per_box", defaultQuantityValue: 2 })])
-})
-it.each([
-    ["OTRO", "Por caja", null], ["OTRO", "", 2], ["OTRO", "Por unidad", 1], ["OTRO", "per_box", 1], ["OTRO", "Por caja", 0],
-    ["OTRO", "Por caja", 1.001], ["OTRO", "Por caja", "0x10"], ["CAJA", "Por caja", 2], ["INDIVIDUAL", "Por caja", 1],
-])("rejects invalid or misplaced OTHER consumption %s/%s/%s before writing", async (type, basis, quantity) => {
-    const buffer = await buildPackagingImportWorkbook([row({ "Nombre": "Material", "Rol del material": type === "INDIVIDUAL" ? UNIT : PALLET, "Costo tramo 1 (USD)": 0.05, "Tipo de material": type, "Base de consumo": basis, "Cantidad de consumo": quantity })])
-    await expect(packagingService.bulkImportPackagings(buffer)).rejects.toBeInstanceOf(BulkImportError)
-    expect(Packaging.bulkCreate).not.toHaveBeenCalled()
+it("imports a box label with its own cost; how many per box comes from the SKU formula", async () => {
+    await packagingService.bulkImportPackagings(await buildPackagingImportWorkbook([row({ "Nombre": "Box label", "Rol del material": PALLET, "Costo tramo 1 (USD)": 0.05, "Tipo de material": "OTRO" })]))
+    expect(Packaging.bulkCreate).toHaveBeenCalledWith([expect.objectContaining({ materialType: "OTRO", unitCost: 0.05 })])
+    expect(jest.mocked(Packaging.bulkCreate).mock.calls[0][0][0]).not.toHaveProperty("defaultQuantityValue")
 })
 beforeEach(() => {
     jest.clearAllMocks()
@@ -71,7 +64,7 @@ it("generic materials never take a user code: the system assigns GEN-IND/INT/PAL
     expect(createPackagingSchema.safeParse({ ...withoutCode, classification: "specific" }).error?.issues[0].message).toBe("errors.packaging_code_required")
     jest.mocked(Packaging.findAll).mockResolvedValueOnce([{ code: "GEN-PAL-0007" }, { code: "GEN-PAL-0002" }, { code: "GEN-PAL-OLD" }] as Packaging[])
     const created = await packagingService.createPackaging(createPackagingSchema.parse({ ...withoutCode, classification: "generic", packagingRole: "pallet", materialType: "TARIMA" }))
-    expect(created).toMatchObject({ code: "GEN-PAL-0008", classification: "generic", defaultQuantityValue: 1 })
+    expect(created).toMatchObject({ code: "GEN-PAL-0008", classification: "generic", materialType: "TARIMA" })
     expect((await packagingService.createPackaging(createPackagingSchema.parse({ ...withoutCode, classification: "generic" }))).code).toBe("GEN-IND-0001")
 })
 it("editing a generic keeps its code, rejects a different one and renews it when the level changes", async () => {
@@ -161,10 +154,10 @@ it("bulk import: specific rows need their code, generic rows must leave it empty
     expect(jest.mocked(Packaging.bulkCreate).mock.calls[0][0].map(row => row.code)).toEqual(["GEN-IND-0042", "CLI-1", "GEN-IND-0043"])
 })
 
-it("stores the material type: the level's for unit/intermediate, the chosen one for pallet with its fixed consumption", async () => {
+it("stores the material type: the level's for unit/intermediate, the chosen one for pallet", async () => {
     const { code: _code, ...withoutCode } = base
-    expect(await packagingService.createPackaging(createPackagingSchema.parse({ ...base, classification: "specific" }))).toMatchObject({ materialType: "INDIVIDUAL", defaultQuantityBasis: null })
-    expect(await packagingService.createPackaging(createPackagingSchema.parse({ ...withoutCode, classification: "generic", packagingRole: "pallet", materialType: "STRETCH" }))).toMatchObject({ materialType: "STRETCH", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 93.3 })
+    expect(await packagingService.createPackaging(createPackagingSchema.parse({ ...base, classification: "specific" }))).toMatchObject({ materialType: "INDIVIDUAL" })
+    expect(await packagingService.createPackaging(createPackagingSchema.parse({ ...withoutCode, classification: "generic", packagingRole: "pallet", materialType: "STRETCH" }))).toMatchObject({ materialType: "STRETCH" })
     expect(await packagingService.createPackaging(createPackagingSchema.parse({ ...base, classification: "specific", packagingRole: "pallet", materialType: "OTRO" }))).toMatchObject({ materialType: "OTRO" })
     await expect(packagingService.createPackaging(createPackagingSchema.parse({ ...base, classification: "specific", packagingRole: "pallet" }))).rejects.toMatchObject({ key: "errors.packaging_import_material_type" })
 })

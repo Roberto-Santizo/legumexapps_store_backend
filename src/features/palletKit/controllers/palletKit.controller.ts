@@ -12,6 +12,7 @@ export const palletKitController = {
     rules: action(req => palletKitService.setPalletRules(req.body), "success.pallet_kit_updated"),
     get: action(() => palletKitService.getKit()),
     candidates: action(() => palletKitService.listCandidates()),
-    add: action(req => palletKitService.addMaterial(req.body.packagingId), "success.pallet_kit_updated"),
+    add: action(req => palletKitService.addMaterial(req.body.packagingId, req.body.quantityPerPallet), "success.pallet_kit_updated"),
+    quantity: action(req => palletKitService.setQuantity(Number(req.params.packagingId), req.body.quantityPerPallet), "success.pallet_kit_updated"),
     remove: action(req => palletKitService.removeMaterial(Number(req.params.packagingId)), "success.pallet_kit_updated"),
 }

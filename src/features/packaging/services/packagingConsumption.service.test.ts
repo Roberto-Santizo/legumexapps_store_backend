@@ -1,47 +1,34 @@
 import { createPackagingSchema, updatePackagingSchema } from "../schemas/packaging.schema"
 import { resolvePalletConsumptionRule } from "./packagingConsumption.service"
 
-const input = { displayNameEn: "Material", classification: "specific", code: "NO-SEMANTIC-CODE", displayName: "Unclassified", packagingRole: "pallet", unitCost: 1 }
-it.each([["per_box", 1], ["per_pallet", 4], ["per_pallet", 1], ["per_pallet", 93.3]] as const)("validates and resolves explicit catalog consumption %s / %s", (basis, quantity) => {
-    const packaging = createPackagingSchema.parse({ ...input, defaultQuantityBasis: basis, defaultQuantityValue: quantity })
-    expect(resolvePalletConsumptionRule(packaging)).toEqual({ quantityBasis: basis, quantityValue: quantity })
+// El empaque no guarda consumo (2026-12-11): sin cantidad explícita ni asociación guardada, la regla sale del tipo
+// (caja 1 por caja; tarima 1, esquinero 4, stretch 93.3 por pallet). OTRO (etiquetas) siempre la pide explícita.
+const material = (materialType: string) => ({ code: "NO-SEMANTIC-CODE", materialType })
+
+it.each([["CAJA", "per_box", 1], ["ESQUINERO", "per_pallet", 4], ["TARIMA", "per_pallet", 1], ["STRETCH", "per_pallet", 93.3]] as const)("%s without an explicit rule takes its type's consumption", (type, basis, quantity) => {
+    expect(resolvePalletConsumptionRule(material(type))).toEqual({ quantityBasis: basis, quantityValue: quantity })
 })
-it.each([
-    { defaultQuantityBasis: "per_box" }, { defaultQuantityValue: 1 },
-    { defaultQuantityBasis: "per_box", defaultQuantityValue: null },
-    { defaultQuantityBasis: null, defaultQuantityValue: 1 },
-    { defaultQuantityBasis: "per_pallet", defaultQuantityValue: 0 },
-    { defaultQuantityBasis: "per_pallet", defaultQuantityValue: -1 },
-    { defaultQuantityBasis: "per_pallet", defaultQuantityValue: 1.001 },
-    { defaultQuantityBasis: "per_unit", defaultQuantityValue: 1 },
-])("rejects invalid or incomplete defaults %j in create and update", defaults => {
-    expect(createPackagingSchema.safeParse({ ...input, ...defaults }).success).toBe(false)
-    expect(updatePackagingSchema.safeParse({ ...input, ...defaults }).success).toBe(false)
+it("OTRO has no rule of its own: the association must bring it", () => {
+    expect(() => resolvePalletConsumptionRule(material("OTRO"))).toThrow(expect.objectContaining({ key: "errors.packaging_consumption_missing", params: { code: "NO-SEMANTIC-CODE" } }))
+    expect(resolvePalletConsumptionRule(material("OTRO"), { quantityBasis: "per_box", quantityValue: 2 })).toEqual({ quantityBasis: "per_box", quantityValue: 2 })
 })
-it.each(["unit", "intermediate"])("role %s requires no pallet defaults and rejects pallet defaults", role => {
-    expect(createPackagingSchema.safeParse({ ...input, packagingRole: role }).success).toBe(true)
-    expect(createPackagingSchema.safeParse({ ...input, packagingRole: role, defaultQuantityBasis: null, defaultQuantityValue: null }).success).toBe(true)
-    expect(createPackagingSchema.safeParse({ ...input, packagingRole: role, defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4 }).success).toBe(false)
+it("the packaging form no longer carries consumption: extra fields are dropped", () => {
+    const input = { displayNameEn: "Material", classification: "specific", code: "LBL-1", displayName: "Label", packagingRole: "pallet", materialType: "OTRO", unitCost: 1, defaultQuantityBasis: "per_box", defaultQuantityValue: 2 }
+    for (const schema of [createPackagingSchema, updatePackagingSchema]) {
+        const parsed = schema.parse(input)
+        expect(parsed).not.toHaveProperty("defaultQuantityBasis")
+        expect(parsed).not.toHaveProperty("defaultQuantityValue")
+    }
 })
-it("allows unconfigured legacy catalog records but blocks new simplified associations", () => {
-    const material = createPackagingSchema.parse(input)
-    expect(() => resolvePalletConsumptionRule(material)).toThrow(expect.objectContaining({ key: "errors.packaging_consumption_missing", params: { code: input.code } }))
-})
-it("keeps a persisted override after the catalog default changes", () => {
+it("keeps a persisted association rule over the type's", () => {
     const existing = { quantityBasis: "per_pallet" as const, quantityValue: 7 }
-    const catalog = { ...input, defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4 }
-    expect(resolvePalletConsumptionRule(catalog, undefined, existing)).toEqual(existing)
-    catalog.defaultQuantityValue = 5
-    expect(resolvePalletConsumptionRule(catalog, undefined, existing)).toEqual(existing)
+    expect(resolvePalletConsumptionRule(material("ESQUINERO"), undefined, existing)).toEqual(existing)
     expect(existing.quantityValue).toBe(7)
 })
-it("legacy override takes precedence and partial overrides cannot fall back to defaults", () => {
-    const catalog = { ...input, defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4 }
-    expect(resolvePalletConsumptionRule(catalog, { quantityBasis: "per_box", quantityValue: 1 })).toEqual({ quantityBasis: "per_box", quantityValue: 1 })
-    expect(() => resolvePalletConsumptionRule(catalog, { quantityBasis: "per_box" })).toThrow(expect.objectContaining({ key: "errors.pallet_consumption_invalid" }))
+it("an explicit rule takes precedence and a partial one cannot fall back to the type's", () => {
+    expect(resolvePalletConsumptionRule(material("ESQUINERO"), { quantityBasis: "per_box", quantityValue: 1 })).toEqual({ quantityBasis: "per_box", quantityValue: 1 })
+    expect(() => resolvePalletConsumptionRule(material("ESQUINERO"), { quantityBasis: "per_box" })).toThrow(expect.objectContaining({ key: "errors.pallet_consumption_invalid" }))
 })
-
-it("does not repair invalid persisted associations from catalog defaults", () => {
-    const catalog = { ...input, defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4 }
-    expect(() => resolvePalletConsumptionRule(catalog, undefined, { quantityBasis: undefined, quantityValue: 7 } as unknown as Parameters<typeof resolvePalletConsumptionRule>[2])).toThrow()
+it("does not repair invalid persisted associations from the type", () => {
+    expect(() => resolvePalletConsumptionRule(material("ESQUINERO"), undefined, { quantityBasis: undefined, quantityValue: 7 } as unknown as Parameters<typeof resolvePalletConsumptionRule>[2])).toThrow()
 })

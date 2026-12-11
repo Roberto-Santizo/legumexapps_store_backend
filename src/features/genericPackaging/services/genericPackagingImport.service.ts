@@ -9,11 +9,15 @@ import { loadWorkbookFromBuffer, normalizeImportText, writeWorkbookToBuffer, val
 import { genericConfigurationSchema, type GenericConfigurationInput } from "../schemas/genericPackaging.schema";
 import { genericCatalogOptions, saveGenericProfile } from "./genericPackaging.service";
 import { validateGenericProfile, type GenericProfile } from "./genericPackagingResolver";
-import { isPalletKitType } from "../../packaging/constants/packagingMaterialType.constant";
+import { isPalletKitType, typePalletConsumption } from "../../packaging/constants/packagingMaterialType.constant";
 
 // One worksheet, one row per material. Rows sharing a reference form one configuration; its data goes on the first row.
 export const GENERIC_SHEET = "Configuraciones";
 export const GENERIC_COLUMNS = ["Referencia", "Nombre", "Categoría", "Presentación", "Unidades por caja", "Cajas por pallet", "Unidades por intermedio", "Nivel", "Grupo", "Uso", "Material", "Cantidad"] as const;
+// Optional (files made before 2026-12-11 do not have it): Por caja / Por pallet, only for OTRO pallet materials
+// (labels, separators), since the packaging keeps no consumption. Empty = Por caja.
+export const GENERIC_BASIS_COLUMN = "Forma de consumo";
+const BASES: Record<string, "per_box" | "per_pallet"> = { "por caja": "per_box", "per box": "per_box", "por pallet": "per_pallet", "per pallet": "per_pallet" };
 const MAX_ROWS = 2000;
 // Nombre..Cajas por pallet are required on the first row; Unidades por intermedio is optional.
 const CONFIGURATION_COLUMNS = [1, 2, 3, 4, 5, 6] as const;
@@ -47,7 +51,7 @@ function readRows(workbook: ExcelJS.Workbook, issue: (row: number, field: string
         const row = sheet.getRow(n);
         let formula = false;
         row.eachCell(cell => { if (cell.value && typeof cell.value === "object" && ("formula" in cell.value || "sharedFormula" in cell.value)) formula = true; });
-        const values = GENERIC_COLUMNS.map(header => row.getCell(columns.get(key(header))!).text.trim());
+        const values = [...GENERIC_COLUMNS, GENERIC_BASIS_COLUMN].map(header => columns.has(key(header)) ? row.getCell(columns.get(key(header))!).text.trim() : "");
         // A row with formulas is reported and skipped, but still carries its Referencia for the rows below.
         if (formula) { issue(n, "row", "errors.generic_packaging_import_4"); rows.push({ row: n, values, skipped: true }); continue; }
         if (values.some(Boolean)) rows.push({ row: n, values });
@@ -95,9 +99,13 @@ function planConfiguration(reference: string, rows: Row[], catalogs: Catalogs, i
         } else if (level === "unit") {
             current.options.push({ packagingId: material.id!, quantityBasis: "per_unit", quantityValue: quantity ? Number(quantity) : 1 });
         } else {
-            // Pallet consumption comes from the catalog (corner boards 4, pallet 1, stretch 93.3); Cantidad only overrides the amount.
-            if (!material.defaultQuantityBasis || material.defaultQuantityValue == null) { fail(row, "Material", "errors.generic_packaging_import_no_consumption", values[8], values[10]); continue; }
-            current.options.push({ packagingId: material.id!, quantityBasis: material.defaultQuantityBasis, quantityValue: quantity ? Number(quantity) : Number(material.defaultQuantityValue) });
+            // Caja: 1 por caja por su tipo (Cantidad solo la cambia). Etiquetas y otros (OTRO): Cantidad por caja obligatoria,
+            // porque el empaque no guarda consumo (2026-12-11).
+            const byType = typePalletConsumption(material.materialType), basisText = values[12];
+            const basis = basisText ? BASES[key(basisText)] : "per_box";
+            if (basisText && (byType || !basis)) { fail(row, GENERIC_BASIS_COLUMN, "errors.generic_packaging_import_basis", values[8], values[10]); continue; }
+            if (!byType && !quantity) { fail(row, "Cantidad", "errors.generic_packaging_import_no_consumption", values[8], values[10]); continue; }
+            current.options.push({ packagingId: material.id!, quantityBasis: byType?.quantityBasis ?? basis, quantityValue: quantity ? Number(quantity) : byType!.quantityValue });
         }
         current.rows.push(entry);
     }
@@ -178,12 +186,12 @@ export async function confirmGenericImport(buffer: Buffer, previewHash: string) 
 export async function buildGenericTemplate() {
     const workbook = new ExcelJS.Workbook(), catalogs = await genericCatalogOptions();
     const sheet = workbook.addWorksheet(GENERIC_SHEET);
-    sheet.addRow([...GENERIC_COLUMNS]);
+    sheet.addRow([...GENERIC_COLUMNS, GENERIC_BASIS_COLUMN]);
     sheet.columns.forEach(column => { column.width = 22; });
     sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
     sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF24543B" } };
     sheet.views = [{ state: "frozen", ySplit: 1 }];
-    sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: GENERIC_COLUMNS.length } };
+    sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: GENERIC_COLUMNS.length + 1 } };
     const lists = workbook.addWorksheet("Catalogos");
     lists.state = "hidden";
     const values = [catalogs.categories.map(item => item.displayName), catalogs.presentations.map(item => item.displayLabel), catalogs.groups.map(item => item.displayName), catalogs.materials.map(item => item.displayName)];
@@ -192,7 +200,7 @@ export async function buildGenericTemplate() {
         const letter = lists.getColumn(i + 1).letter;
         workbook.definedNames.add(`'Catalogos'!$${letter}$1:$${letter}$${Math.max(column.length, 1)}`, ["GenericCategories", "GenericPresentations", "GenericGroups", "GenericMaterials"][i]);
     });
-    const validations: [number, string][] = [[3, "GenericCategories"], [4, "GenericPresentations"], [8, '"individual,intermedio,pallet"'], [9, "GenericGroups"], [10, '"INCLUIDO SIEMPRE,ELIGE UNO,OPCIONAL"'], [11, "GenericMaterials"]];
+    const validations: [number, string][] = [[3, "GenericCategories"], [4, "GenericPresentations"], [8, '"individual,intermedio,pallet"'], [9, "GenericGroups"], [10, '"INCLUIDO SIEMPRE,ELIGE UNO,OPCIONAL"'], [11, "GenericMaterials"], [13, '"Por caja,Por pallet"']];
     for (const [column, formula] of validations) addImportValidation(sheet, `${sheet.getColumn(column).letter}2:${sheet.getColumn(column).letter}${MAX_ROWS + 1}`, { type: "list", allowBlank: true, formulae: [formula], showErrorMessage: column !== 11, errorStyle: "stop" });
     const help = workbook.addWorksheet("Instrucciones");
     help.getColumn(1).width = 140;
@@ -201,7 +209,8 @@ export async function buildGenericTemplate() {
         "Los materiales deben existir en Empaques como genéricos y activos (créelos antes con la carga masiva de Empaques). Escriba su nombre o código.",
         "Uso: INCLUIDO SIEMPRE (se suma solo), ELIGE UNO (el representante elige una alternativa) u OPCIONAL.",
         "No agregue tarima, esquineros ni stretch: el kit de paletizado (marcado en Empaques) se suma solo a cada cotización de productos nuevos.",
-        "Cantidad es opcional: individual = 1 por unidad; pallet = consumo del catálogo (caja 1 por caja); intermedio: déjela vacía.",
+        "Cantidad: individual = 1 por unidad si la deja vacía; caja = 1 por caja si la deja vacía; etiquetas y otros (OTRO) = obligatoria; intermedio: déjela vacía.",
+        "Forma de consumo: solo para etiquetas y otros (OTRO): Por caja (si la deja vacía) o Por pallet. Los demás materiales la dejan vacía.",
         "Solo crea configuraciones nuevas: una Referencia que ya existe se rechaza. Se valida todo antes de guardar; confirme la vista previa. No se aceptan fórmulas.",
         "",
         "Ejemplo:",

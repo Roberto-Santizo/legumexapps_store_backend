@@ -1,7 +1,7 @@
 
 import { normalizeImportText } from "../../../shared/utils/excelImport.util"
 
-export type PackagingImportField = "classification" | "code" | "displayName" | "displayNameEn" | "packagingRole" | "materialType" | "defaultQuantityBasis" | "defaultQuantityValue"
+export type PackagingImportField = "classification" | "code" | "displayName" | "displayNameEn" | "packagingRole" | "materialType"
     | "unitCost" | "lowVolumeMaximumQuantity" | "mediumVolumeUnitCost" | "mediumVolumeMaximumQuantity" | "highVolumeUnitCost" | "highVolumeMaximumQuantity" | "fourthVolumeUnitCost" | "fourthVolumeMaximumQuantity"
 
 interface ImportColumnDef {
@@ -19,8 +19,6 @@ export const PACKAGING_IMPORT_COLUMNS: Record<PackagingImportField, ImportColumn
     displayNameEn: column("Nombre (Inglés)"),
     packagingRole: column("Rol del material"),
     materialType: column("Tipo de material"),
-    defaultQuantityBasis: column("Base de consumo"),
-    defaultQuantityValue: column("Cantidad de consumo"),
     unitCost: column("Costo tramo 1 (USD)"),
     lowVolumeMaximumQuantity: column("Límite tramo 1"),
     mediumVolumeUnitCost: column("Costo tramo 2 (USD)"),
@@ -53,7 +51,6 @@ export const PACKAGING_ROLE_LABEL_TO_KEY: Record<string, string> = Object.fromEn
 )
 
 export const CLASSIFICATION_LABELS = { specific: "Específico de cliente", generic: "Genérico" } as const
-export const QUANTITY_BASIS_LABELS = { per_box: "Por caja", per_pallet: "Por pallet" } as const
 
 export const MAX_PACKAGING_IMPORT_ROWS = 1000
 

@@ -23,10 +23,6 @@ test("las libras por unidad cotizadas dan exactamente las de la fórmula: % × p
     expect(gramsPerUnit.times(6).dividedBy("453.59237").toNumber()).toBe(1.44)
 })
 
-test("una fila anterior sin libras conserva su % guardado", () => {
-    expect(recipeRowPercentage({ poundsPerBox: null, percentage: "40.00" }, 6, bag3lbGrams)!.toNumber()).toBe(40)
-})
-
 test("receta en libras sin peso de caja no da % (no se inventa)", () => {
     expect(recipeRowPercentage({ poundsPerBox: 1 }, 6, 0)).toBeNull()
 })

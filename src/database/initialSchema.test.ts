@@ -4,10 +4,10 @@ import { schemaChecks, schemaFunctions, schemaTriggers } from "./schemaExtras"
 import { PERMISSIONS } from "../features/accessControl/permissions/constants/accessControlPolicy"
 const metadata=new Sequelize({dialect:'postgres',logging:false,models:databaseModels})
 afterAll(()=>metadata.close())
-test("the sole current schema contract has 58 models, 37 checks, 5 functions and 7 triggers",()=>{
+test("the sole current schema contract has 58 models, 36 checks, 5 functions and 7 triggers",()=>{
     expect(databaseModels).toHaveLength(58)
     expect(new Set(metadata.modelManager.models.map(model=>model.tableName)).size).toBe(58)
-    expect(schemaChecks).toHaveLength(37)
+    expect(schemaChecks).toHaveLength(36)
     // Recorrido guiado del producto (2026-12-03): columnas nulas en productos anteriores.
     expect(schemaChecks.map(check=>check.name)).toEqual(expect.arrayContaining(["products_supplyRoute_check","products_setupStatus_check","unprocessedRawMaterials_ingredientType_check"]))
     expect(metadata.model("Product").rawAttributes.setupStatus.allowNull).toBe(true)
@@ -70,8 +70,8 @@ test("current juice and USD models exclude retired economic fields",()=>{
 })
 
 test("volume pricing DECIMAL attributes serialize as nullable numbers without connecting", () => {
-    const material = metadata.model("Packaging").build({ lowVolumeMaximumQuantity: "5000.00", mediumVolumeMaximumQuantity: "25000.00", mediumVolumeMinimumQuantity: null, mediumVolumeUnitCost: "0.123456789012", highVolumeMinimumQuantity: null, highVolumeUnitCost: null })
-    expect(material.toJSON()).toMatchObject({ lowVolumeMaximumQuantity: 5000, mediumVolumeMaximumQuantity: 25000, mediumVolumeMinimumQuantity: null, mediumVolumeUnitCost: 0.123456789012, highVolumeMinimumQuantity: null, highVolumeUnitCost: null })
+    const material = metadata.model("Packaging").build({ lowVolumeMaximumQuantity: "5000.00", mediumVolumeMaximumQuantity: "25000.00", mediumVolumeUnitCost: "0.123456789012", highVolumeUnitCost: null })
+    expect(material.toJSON()).toMatchObject({ lowVolumeMaximumQuantity: 5000, mediumVolumeMaximumQuantity: 25000, mediumVolumeUnitCost: 0.123456789012, highVolumeUnitCost: null })
 })
 
 test("fourth-tier limits and twelve-decimal costs serialize numerically without connecting", () => {

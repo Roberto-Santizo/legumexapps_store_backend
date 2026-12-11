@@ -29,9 +29,7 @@ interface PackagingPrices {
     unitCost: number | string | null
     lowVolumeMaximumQuantity?: number | string | null
     mediumVolumeMaximumQuantity?: number | string | null
-    mediumVolumeMinimumQuantity?: number | string | null
     mediumVolumeUnitCost?: number | string | null
-    highVolumeMinimumQuantity?: number | string | null
     highVolumeUnitCost?: number | string | null
     highVolumeMaximumQuantity?: number | string | null
     fourthVolumeMaximumQuantity?: number | string | null
@@ -51,9 +49,7 @@ export function resolvePackagingCost(packaging: PackagingPrices | undefined, mat
         unitCost: packaging.unitCost == null ? undefined : Number(packaging.unitCost),
         lowVolumeMaximumQuantity: nullableNumber(packaging.lowVolumeMaximumQuantity),
         mediumVolumeMaximumQuantity: nullableNumber(packaging.mediumVolumeMaximumQuantity),
-        mediumVolumeMinimumQuantity: nullableNumber(packaging.mediumVolumeMinimumQuantity),
         mediumVolumeUnitCost: nullableNumber(packaging.mediumVolumeUnitCost),
-        highVolumeMinimumQuantity: nullableNumber(packaging.highVolumeMinimumQuantity),
         highVolumeUnitCost: nullableNumber(packaging.highVolumeUnitCost),
         highVolumeMaximumQuantity: nullableNumber(packaging.highVolumeMaximumQuantity),
         fourthVolumeMaximumQuantity: nullableNumber(packaging.fourthVolumeMaximumQuantity),

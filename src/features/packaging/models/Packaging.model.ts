@@ -77,16 +77,6 @@ class Packaging extends BaseCatalogModel {
     declare mediumVolumeMaximumQuantity: number | null
 
     @Column({
-        type: DataType.DECIMAL(10, 2),
-        allowNull: true,
-        get(this: Packaging) {
-            const value = this.getDataValue("mediumVolumeMinimumQuantity") as number | string | null
-            return value == null ? null : Number(value)
-        }
-    })
-    declare mediumVolumeMinimumQuantity: number | null
-
-    @Column({
         type: DataType.DECIMAL(18, 12),
         allowNull: true,
         get(this: Packaging) {
@@ -95,16 +85,6 @@ class Packaging extends BaseCatalogModel {
         }
     })
     declare mediumVolumeUnitCost: number | null
-
-    @Column({
-        type: DataType.DECIMAL(10, 2),
-        allowNull: true,
-        get(this: Packaging) {
-            const value = this.getDataValue("highVolumeMinimumQuantity") as number | string | null
-            return value == null ? null : Number(value)
-        }
-    })
-    declare highVolumeMinimumQuantity: number | null
 
     @Column({
         type: DataType.DECIMAL(18, 12),
@@ -146,20 +126,9 @@ class Packaging extends BaseCatalogModel {
     })
     declare fourthVolumeUnitCost: number | null
 
-    @Column({
-        type: DataType.ENUM("per_box", "per_pallet"),
-        allowNull: true
-    })
-    declare defaultQuantityBasis: "per_box" | "per_pallet" | null
-
-    @Column({
-        type: DataType.DECIMAL(10, 2),
-        allowNull: true
-    })
-    declare defaultQuantityValue: number | null
-
     // INDIVIDUAL / INTERMEDIO for those levels; CAJA, TARIMA, ESQUINERO, STRETCH or OTRO for pallet materials
-    // (constants/packagingMaterialType.constant.ts). It decides the catalog consumption and the pallet kit rules.
+    // (constants/packagingMaterialType.constant.ts). It decides the pallet kit rules. The material keeps no
+    // consumption: the SKU formula sets it, CAJA is always 1 per box and the kit keeps its own per-pallet amount.
     @Column({
         type: DataType.STRING(12),
         allowNull: false

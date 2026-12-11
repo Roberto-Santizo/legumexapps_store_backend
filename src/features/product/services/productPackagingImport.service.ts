@@ -1,7 +1,7 @@
 import type { ParsedWorkbook } from "../../../shared/utils/parsedWorkbook"
 import { resolvePalletConsumptionRule } from "../../packaging/services/packagingConsumption.service"
 import { lockMaterialWrites } from "./materialWriteTransaction"
-import { isPalletKitType } from "../../packaging/constants/packagingMaterialType.constant"
+import { isPalletKitType, typePalletConsumption } from "../../packaging/constants/packagingMaterialType.constant"
 import ExcelJS from "exceljs"
 import { createHash } from "node:crypto"
 import { col, fn, Op, Transaction, where } from "sequelize"
@@ -163,7 +163,7 @@ export async function buildPackagingAssociationPlan(parsed: ParsedPackagingRow[]
         if (row.expectedRole && packaging && level !== row.expectedRole) error("materialType", "type_role", { type: row.materialType, role: level })
         // Sin TIPO DE MATERIAL, el catálogo decide: OTRO admite su propia regla; los tipos fijos no se sobrescriben.
         const hasExplicitOtherRule = row.legacyRule && (!row.materialType || row.materialType === "OTRO PALETIZACIÓN") && packaging?.materialType === "OTRO"
-        if (initial && row.legacyRule && packaging?.packagingRole === "pallet" && !hasExplicitOtherRule && (packaging.defaultQuantityBasis != null || packaging.defaultQuantityValue != null)) {
+        if (initial && row.legacyRule && packaging?.packagingRole === "pallet" && !hasExplicitOtherRule && typePalletConsumption(packaging.materialType) != null) {
             const field = row.materialType ? "materialType" : "quantity"
             try {
                 const defaults = resolvePalletConsumptionRule(packaging)
@@ -259,7 +259,7 @@ export async function buildPackagingAssociationPlan(parsed: ParsedPackagingRow[]
     const state = {
         variants: variants.map(row => [row.id, row.skuCode, row.isActive, row.productId, row.boxesPerPallet, row.bagsPerBox, row.unitsPerIntermediatePackage, row.usesPalletKit]).sort(),
         products: products.map(row => [row.id, row.isActive]).sort(),
-        packagings: packagings.map(row => [row.id, row.code, row.isActive, row.classification, row.packagingRole, row.materialType, row.unitCost, row.displayName, row.defaultQuantityBasis ?? null, row.defaultQuantityValue == null ? null : Number(row.defaultQuantityValue), row.lowVolumeMaximumQuantity ?? null, row.mediumVolumeMaximumQuantity ?? null, row.mediumVolumeMinimumQuantity ?? null, row.mediumVolumeUnitCost ?? null, row.highVolumeMinimumQuantity ?? null, row.highVolumeUnitCost ?? null, row.highVolumeMaximumQuantity ?? null, row.fourthVolumeMaximumQuantity ?? null, row.fourthVolumeUnitCost ?? null]).sort(),
+        packagings: packagings.map(row => [row.id, row.code, row.isActive, row.classification, row.packagingRole, row.materialType, row.unitCost, row.displayName, row.lowVolumeMaximumQuantity ?? null, row.mediumVolumeMaximumQuantity ?? null, row.mediumVolumeUnitCost ?? null, row.highVolumeUnitCost ?? null, row.highVolumeMaximumQuantity ?? null, row.fourthVolumeMaximumQuantity ?? null, row.fourthVolumeUnitCost ?? null]).sort(),
         groups: groups.map(row => [row.id, row.isActive, row.nameKey, row.displayName]).sort(),
         associations: Object.fromEntries(Object.entries(associations).map(([level, rows]) => [level, rows.map(row => [row.id, associationValues(row, level as Level)]).sort()])),
     }

@@ -12,8 +12,10 @@ export const PALLET_KIT_TYPES = ["TARIMA", "ESQUINERO", "STRETCH"] as const
 export type PalletKitType = typeof PALLET_KIT_TYPES[number]
 export const isPalletKitType = (type: string | null | undefined): type is PalletKitType => PALLET_KIT_TYPES.includes(type as PalletKitType)
 
-// Catalog consumption of the fixed-rule pallet types (caja 1 por caja; tarima 1, esquinero 4, stretch 93.3 por pallet).
-export function fixedPalletConsumption(type: Exclude<PalletMaterialType, "OTRO">) {
-    const rule = INITIAL_MATERIAL_TYPES[type]
-    return { defaultQuantityBasis: rule.basis as "per_box" | "per_pallet", defaultQuantityValue: rule.quantity as number }
+// Consumption that follows from the type alone (caja 1 por caja; tarima 1, esquinero 4, stretch 93.3 por pallet).
+// OTRO has none: its quantity comes from the SKU formula or the association (2026-12-11).
+export function typePalletConsumption(type: string | null | undefined): { quantityBasis: "per_box" | "per_pallet"; quantityValue: number } | null {
+    if (!type || type === "OTRO" || !(PALLET_MATERIAL_TYPES as readonly string[]).includes(type)) return null
+    const rule = INITIAL_MATERIAL_TYPES[type as Exclude<PalletMaterialType, "OTRO">]
+    return { quantityBasis: rule.basis as "per_box" | "per_pallet", quantityValue: rule.quantity as number }
 }

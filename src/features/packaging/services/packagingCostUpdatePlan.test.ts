@@ -5,7 +5,7 @@ import { PACKAGING_COST_UPDATE_COLUMNS, PACKAGING_COST_UPDATE_SHEETS } from "../
 import { packagingCostUpdateValues, planPackagingCostUpdate, type StoredPackagingCosts } from "./packagingCostUpdatePlan"
 import { packagingCostUpdateService } from "./packagingCostUpdate.service"
 
-const empty = { lowVolumeMaximumQuantity: null, mediumVolumeMaximumQuantity: null, mediumVolumeMinimumQuantity: null, mediumVolumeUnitCost: null,
+const empty = { lowVolumeMaximumQuantity: null, mediumVolumeMaximumQuantity: null, mediumVolumeUnitCost: null,
     highVolumeUnitCost: null, highVolumeMaximumQuantity: null, fourthVolumeMaximumQuantity: null, fourthVolumeUnitCost: null }
 const bag: StoredPackagingCosts = { id: 1, code: "BOL-001", displayName: "Bolsa 2kg", classification: "specific", packagingRole: "unit", isActive: true, ...empty,
     unitCost: "1.250000000000", lowVolumeMaximumQuantity: "5000.00", mediumVolumeUnitCost: "1.000000000000", mediumVolumeMaximumQuantity: "10000.00",
@@ -51,7 +51,7 @@ test("setting a third limit writes every limit explicitly so the second one does
     expect(plan.issues).toEqual([])
     expect(packagingCostUpdateValues(plan.changes[0])).toEqual({
         highVolumeUnitCost: "1.5", lowVolumeMaximumQuantity: "5000", mediumVolumeMaximumQuantity: "25000",
-        highVolumeMaximumQuantity: "40000", fourthVolumeMaximumQuantity: "50000", mediumVolumeMinimumQuantity: null,
+        highVolumeMaximumQuantity: "40000", fourthVolumeMaximumQuantity: "50000",
     })
 })
 

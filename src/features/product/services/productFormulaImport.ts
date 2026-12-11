@@ -138,12 +138,8 @@ export async function buildFormulaPlan(lines: FormulaLine[], skus: Map<string, F
             } else if (material.packagingRole === "pallet" && material.materialType === "CAJA") {
                 if (line.quantity !== 1) error("quantity", "box_quantity", { code: material.code })
             } else if (material.packagingRole === "pallet" && material.materialType === "OTRO") {
+                // Etiquetas y otros: la cantidad por caja es la de la fórmula (el empaque no guarda consumo).
                 base.legacyRule = true; base.quantityBasis = "per_box"; base.quantity = line.quantity
-                const catalog = material.defaultQuantityValue == null ? null : Number(material.defaultQuantityValue)
-                if (catalog !== null && (material.defaultQuantityBasis !== "per_box" || catalog !== line.quantity)) {
-                    warn("quantity", "catalog_difference", { code: material.code, quantity: line.quantityText,
-                        catalog: catalog, basis: material.defaultQuantityBasis })
-                }
             }
             plan.packagingRows.push(base)
             continue

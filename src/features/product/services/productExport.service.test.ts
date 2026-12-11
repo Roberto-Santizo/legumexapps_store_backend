@@ -10,7 +10,7 @@ function fixture(): ProductExportData {
         products: [{ id: 1, displayName: "=Fruit", subCategoryId: 2, clientId: 3, isActive: false, isOrganic: true, additionalCostPerUnit: "0.0123" }],
         translations: [{ id: 1, productId: 1, language: "en", displayName: "Fruit mix" }],
         variants: [{ id: 10, productId: 1, skuCode: "000123", presentationId: 4, boxesPerPallet: 40, bagsPerBox: 6, unitsPerIntermediatePackage: 12, isActive: false }],
-        recipes: [{ id: 11, productId: 1, rawMaterialId: 5, poundsPerBox: "7.500000", percentage: "40.00", isActive: false }],
+        recipes: [{ id: 11, productId: 1, rawMaterialId: 5, poundsPerBox: "7.500000", isActive: false }],
         ingredients: [{ id: 12, productId: 1, ingredientId: 6, grams: "1.234", referenceNetWeightGrams: "500", isActive: true }],
         unitMaterials: [{ id: 13, productVariantId: 10, packagingId: 7, quantityPerUnit: "2.50", optionGroupId: 9, optionGroup: "Bag", isDefault: true, isActive: true }, { id: 14, productVariantId: 10, packagingId: 8, quantityPerUnit: 1, optionGroupId: 9, isDefault: false, isActive: false }],
         intermediateMaterials: [{ id: 15, productVariantId: 10, packagingId: 7, isActive: true }],
@@ -37,7 +37,6 @@ it("exports all configurations, inactive alternatives, precise costs and text co
     expect(reopened.getWorksheet("Productos")!.getRow(1).values as string[]).not.toContain("Personalizable / Customizable")
     expect(reopened.getWorksheet("Variantes")!.getCell("D2").value).toBe("000123")
     expect(reopened.getWorksheet("Materias primas")!.getCell("K2").value).toBe(7.5)
-    expect(reopened.getWorksheet("Materias primas")!.getCell("L2").value).toBe(40)
     expect(reopened.getWorksheet("Ingredientes")!.getCell("K2").value).toBe(1.234)
     expect(reopened.getWorksheet("Materias primas")!.getCell("A2").value).toBe("000123")
     expect(reopened.getWorksheet("Materias primas")!.getCell("B2").value).toBe("500 g")
@@ -63,9 +62,9 @@ it("exports all configurations, inactive alternatives, precise costs and text co
     expect(original.products[0].additionalCostPerUnit).toBe("0.0123")
 })
 
-it("exports volume minimums and twelve-decimal costs without replacing the base price", async () => {
+it("exports volume limits and twelve-decimal costs without replacing the base price", async () => {
     const data = fixture()
-    Object.assign(data.packagings[0], { lowVolumeMaximumQuantity: 5000, mediumVolumeMaximumQuantity: 25000, mediumVolumeMinimumQuantity: 25000, mediumVolumeUnitCost: "0.012345678901", highVolumeMinimumQuantity: 50000, highVolumeUnitCost: 0,
+    Object.assign(data.packagings[0], { lowVolumeMaximumQuantity: 5000, mediumVolumeMaximumQuantity: 25000, mediumVolumeUnitCost: "0.012345678901", highVolumeUnitCost: 0,
         highVolumeMaximumQuantity: 40000, fourthVolumeMaximumQuantity: 50000, fourthVolumeUnitCost: "0.123456789012" })
     const workbook = buildProductExportWorkbook(data)
     const reopened = new ExcelJS.Workbook()
@@ -100,7 +99,7 @@ it("associates shared recipes with every SKU, including inactive variants, witho
     const data = fixture()
     data.variants.push({ id: 20, productId: 1, skuCode: "SECOND", presentationId: 40, isActive: true })
     data.presentations.push({ id: 40, displayLabel: "2 kg" })
-    data.recipes.push({ id: 90, productId: 999, rawMaterialId: 5, percentage: 100 })
+    data.recipes.push({ id: 90, productId: 999, rawMaterialId: 5, poundsPerBox: 10 })
     const workbook = buildProductExportWorkbook(data)
     const recipes = workbook.getWorksheet("Materias primas")!
     expect(recipes.rowCount).toBe(4)

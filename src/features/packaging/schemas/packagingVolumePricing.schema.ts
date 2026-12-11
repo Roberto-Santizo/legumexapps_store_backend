@@ -12,10 +12,7 @@ const LEGACY_MEDIUM_VOLUME_LIMIT = 25000
 export const packagingVolumePricingFields = {
     lowVolumeMaximumQuantity: volumeQuantitySchema.nullable().optional(),
     mediumVolumeMaximumQuantity: volumeQuantitySchema.nullable().optional(),
-    // Preserve catalog references written by the earlier minimum-based form.
-    mediumVolumeMinimumQuantity: volumeQuantitySchema.nullable().optional(),
     mediumVolumeUnitCost: packagingUnitCostSchema.nullable().optional(),
-    highVolumeMinimumQuantity: volumeQuantitySchema.nullable().optional(),
     highVolumeUnitCost: packagingUnitCostSchema.nullable().optional(),
     highVolumeMaximumQuantity: volumeQuantitySchema.nullable().optional(),
     fourthVolumeMaximumQuantity: volumeQuantitySchema.nullable().optional(),
@@ -28,7 +25,7 @@ type VolumeFields = z.infer<typeof volumeFieldsSchema>
 export function getPackagingVolumeLimits(value: VolumeFields) {
     return {
         low: value.lowVolumeMaximumQuantity ?? DEFAULT_PACKAGING_VOLUME_LIMITS.low,
-        medium: value.mediumVolumeMaximumQuantity ?? value.mediumVolumeMinimumQuantity
+        medium: value.mediumVolumeMaximumQuantity
             ?? (value.highVolumeMaximumQuantity == null ? LEGACY_MEDIUM_VOLUME_LIMIT : DEFAULT_PACKAGING_VOLUME_LIMITS.medium),
         // A missing third limit preserves existing catalogs with an open-ended third tier.
         high: value.highVolumeMaximumQuantity ?? null,

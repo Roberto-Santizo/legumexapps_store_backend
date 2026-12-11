@@ -8,9 +8,9 @@ import type { SetupInput, SetupRawMaterial, SetupVariant } from "./productSetup.
 afterEach(() => jest.restoreAllMocks())
 afterAll(async () => sequelize.close())
 
-const plant: SetupRawMaterial = { id: 1, rawMaterialId: 10, code: "PCS-PIN", displayName: "Piña trozo congelada", poundsPerBox: null, percentage: 60, origin: "plant", isActive: true,
+const plant: SetupRawMaterial = { id: 1, rawMaterialId: 10, code: "PCS-PIN", displayName: "Piña trozo congelada", poundsPerBox: 6, percentage: 60, origin: "plant", isActive: true,
     transformation: { id: 5, revision: 3, sourceCode: "PIN-F", sourceName: "Piña fresca" } }
-const imported: SetupRawMaterial = { id: 2, rawMaterialId: 11, code: "PCI-PIN", displayName: "Piña importada", poundsPerBox: null, percentage: 40, origin: "imported", isActive: true, transformation: null }
+const imported: SetupRawMaterial = { id: 2, rawMaterialId: 11, code: "PCI-PIN", displayName: "Piña importada", poundsPerBox: 4, percentage: 40, origin: "imported", isActive: true, transformation: null }
 
 function variant(overrides: Partial<SetupVariant> = {}): SetupVariant {
     return { id: 1, skuCode: "SKU-1", presentation: { id: 3, displayLabel: "Bolsa 1 lb", netWeightGrams: 453.59 }, bagsPerBox: 10, defaultFulfillmentRoute: "warehouse",
@@ -49,18 +49,12 @@ test("a warehouse mix PCS + PCI with packaging and repacking is complete; ingred
 
 test("a PCT product skips repacking and rejects imported raw materials", () => {
     const direct = variant({ defaultFulfillmentRoute: "direct", fulfillmentRoute: "direct", repacking: { status: "not_applicable" } })
-    const ok = computeProductSetup(input({ supplyRoute: "direct", rawMaterials: [{ ...plant, percentage: 100 }], variants: [direct] }))
+    const ok = computeProductSetup(input({ supplyRoute: "direct", rawMaterials: [{ ...plant, poundsPerBox: 10, percentage: 100 }], variants: [direct] }))
     expect(ok.complete).toBe(true)
     expect(step(ok, "repacking").status).toBe("not_applicable")
     const mixed = computeProductSetup(input({ supplyRoute: "direct", variants: [direct] }))
     expect(step(mixed, "rawMaterials").issues).toEqual([{ code: "imported_in_direct" }])
     expect(mixed.complete).toBe(false)
-})
-
-test("recipe must sum 100 % within the quote tolerance", () => {
-    const setup = computeProductSetup(input({ rawMaterials: [{ ...plant, percentage: 60 }] }))
-    expect(step(setup, "rawMaterials").issues).toEqual([{ code: "percentage_not_100", total: 60 }])
-    expect(step(computeProductSetup(input({ rawMaterials: [{ ...plant, percentage: 99.6 }] })), "rawMaterials").status).toBe("done")
 })
 
 describe("receta por caja en libras", () => {

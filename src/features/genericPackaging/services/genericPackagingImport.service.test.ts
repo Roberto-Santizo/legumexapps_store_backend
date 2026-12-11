@@ -5,18 +5,18 @@ jest.mock("../models/GenericPackagingConfiguration.model", () => ({ __esModule: 
 jest.mock("./genericPackaging.service", () => ({ genericCatalogOptions: jest.fn(), saveGenericProfile: jest.fn().mockResolvedValue(1) }));
 import { genericCatalogOptions, saveGenericProfile } from "./genericPackaging.service";
 import Profile from "../models/GenericPackagingConfiguration.model";
-import { planGenericImport, confirmGenericImport, buildGenericTemplate, GENERIC_SHEET, GENERIC_COLUMNS } from "./genericPackagingImport.service";
+import { planGenericImport, confirmGenericImport, buildGenericTemplate, GENERIC_SHEET, GENERIC_COLUMNS, GENERIC_BASIS_COLUMN } from "./genericPackagingImport.service";
 import { writeWorkbookToBuffer } from "../../../shared/utils/excelImport.util";
 
 const row = <T extends object>(value: T) => ({ ...value, toJSON: () => value });
 const material = (id: number, displayName: string, packagingRole: string, defaults: Record<string, unknown> = {}) =>
-    row({ id, code: `GEN-${id}`, displayName, displayNameEn: displayName, packagingRole, classification: "generic", isActive: true, unitCost: "0.5", defaultQuantityBasis: null, defaultQuantityValue: null, ...defaults });
+    row({ id, code: `GEN-${id}`, displayName, displayNameEn: displayName, packagingRole, classification: "generic", isActive: true, unitCost: "0.5", ...defaults });
 const catalogs = () => ({
     categories: [row({ id: 1, displayName: "Frutas", isActive: true })],
     presentations: [row({ id: 2, displayLabel: "16 oz", netWeightGrams: 454, isActive: true })],
     groups: [row({ id: 3, displayName: "Bolsa", isActive: true }), row({ id: 4, displayName: "Paletizado", isActive: true }), row({ id: 5, displayName: "Intermedio", isActive: true })],
-    materials: [material(10, "Bolsa zipper", "unit"), material(11, "Bolsa simple", "unit"), material(20, "Separador genérico", "pallet", { materialType: "OTRO", defaultQuantityBasis: "per_pallet", defaultQuantityValue: "1.00" }),
-        material(21, "Fleje genérico", "pallet", { materialType: "OTRO", defaultQuantityBasis: "per_pallet", defaultQuantityValue: "93.30" }), material(22, "Film sin tipo", "pallet", { materialType: "OTRO" }), material(23, "Tarima del kit", "pallet", { materialType: "TARIMA", defaultQuantityBasis: "per_pallet", defaultQuantityValue: "1.00" }), material(30, "Bolsa grande", "intermediate")],
+    materials: [material(10, "Bolsa zipper", "unit"), material(11, "Bolsa simple", "unit"), material(20, "Separador genérico", "pallet", { materialType: "OTRO" }),
+        material(21, "Fleje genérico", "pallet", { materialType: "OTRO" }), material(22, "Film sin tipo", "pallet", { materialType: "OTRO" }), material(23, "Tarima del kit", "pallet", { materialType: "TARIMA", defaultQuantityBasis: "per_pallet", defaultQuantityValue: "1.00" }), material(30, "Bolsa grande", "intermediate")],
 });
 beforeEach(() => { jest.clearAllMocks(); (genericCatalogOptions as jest.Mock).mockResolvedValue(catalogs()); (Profile.findAll as jest.Mock).mockResolvedValue([]); });
 
@@ -25,11 +25,11 @@ const blank = ["", "", "", "", "", "", ""];
 async function excel(rows: unknown[][] = [
     [...configurationRow, "individual", "Bolsa", "ELIGE UNO", "Bolsa zipper", ""],
     [...blank, "individual", "Bolsa", "ELIGE UNO", "Bolsa simple", ""],
-    [...blank, "pallet", "Paletizado", "INCLUIDO SIEMPRE", "Separador genérico", ""],
-    [...blank, "pallet", "Paletizado", "INCLUIDO SIEMPRE", "Fleje genérico", ""],
-], change?: (sheet: ExcelJS.Worksheet) => void) {
+    [...blank, "pallet", "Paletizado", "INCLUIDO SIEMPRE", "Separador genérico", 1, "Por pallet"],
+    [...blank, "pallet", "Paletizado", "INCLUIDO SIEMPRE", "Fleje genérico", 93.3, "Por pallet"],
+], change?: (sheet: ExcelJS.Worksheet) => void, headers: string[] = [...GENERIC_COLUMNS, GENERIC_BASIS_COLUMN]) {
     const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet(GENERIC_SHEET);
-    sheet.addRow([...GENERIC_COLUMNS]);
+    sheet.addRow(headers);
     rows.forEach(values => sheet.addRow(values));
     change?.(sheet);
     return writeWorkbookToBuffer(workbook);
@@ -39,7 +39,7 @@ const issueKeys = async (rows: unknown[][]) => (await planGenericImport(await ex
 it("imports multiple unit labels and OTHER box labels as cumulative materials with separate costs", async () => {
     const options = catalogs();
     Object.assign(options.materials[0], { unitCost: "0.02" });
-    Object.assign(options.materials[2], { defaultQuantityBasis: "per_box", defaultQuantityValue: "1.00", unitCost: "0.05" });
+    Object.assign(options.materials[2], { unitCost: "0.05" });
     (genericCatalogOptions as jest.Mock).mockResolvedValue(options);
     const file = await excel([
         [...configurationRow, "individual", "Bolsa", "INCLUIDO SIEMPRE", "GEN-10", 2],
@@ -55,7 +55,7 @@ it("imports multiple unit labels and OTHER box labels as cumulative materials wi
     expect(saveGenericProfile).toHaveBeenCalledWith(plan.profiles[0].input, undefined, expect.anything());
 })
 
-it("one worksheet: rows sharing a reference become one configuration with catalog consumption, then confirm saves it", async () => {
+it("one worksheet: rows sharing a reference become one configuration with each row's consumption, then confirm saves it", async () => {
     const file = await excel(), plan = await planGenericImport(file);
     expect(plan.issues).toEqual([]);
     expect(plan.summary).toEqual({ configurations: 1, errors: 0 });
@@ -70,9 +70,9 @@ it("one worksheet: rows sharing a reference become one configuration with catalo
 it("accepts material codes, quantity overrides, several configurations and repeated identical configuration data", async () => {
     const plan = await planGenericImport(await excel([
         [...configurationRow, "individual", "Bolsa", "ELIGE UNO", "gen-10", 2],
-        [...configurationRow, "pallet", "Paletizado", "INCLUIDO SIEMPRE", "Fleje genérico", 90],
+        [...configurationRow, "pallet", "Paletizado", "INCLUIDO SIEMPRE", "Fleje genérico", 90, "por pallet"],
         ["C2", "Otra", "frutas", "16 OZ", 6, 40, 3, "intermedio", "Intermedio", "OPCIONAL", "Bolsa grande", ""],
-        ["C2", "", "", "", "", "", "", "pallet", "Paletizado", "incluido siempre", "Separador genérico", ""],
+        ["C2", "", "", "", "", "", "", "pallet", "Paletizado", "incluido siempre", "Separador genérico", 1, "Por pallet"],
     ]));
     expect(plan.issues).toEqual([]);
     expect(plan.profiles.map(profile => profile.input.reference)).toEqual(["C1", "C2"]);
@@ -92,11 +92,22 @@ it("reports each problem on its own row and field, and nothing is saved", async 
         [3, "Unidades por caja", "errors.generic_packaging_import_mismatch"],
         [3, "Material", "errors.generic_packaging_import_material_unknown"],
         [4, "Uso", "errors.generic_packaging_import_usage"],
-        [5, "Material", "errors.generic_packaging_import_no_consumption"],
+        [5, "Cantidad", "errors.generic_packaging_import_no_consumption"],
         [6, "Cantidad", "errors.generic_packaging_import_quantity"],
         [7, "Uso", "errors.generic_packaging_import_usage"],
         [2, "Unidades por intermedio", "errors.generic_packaging_import_first_row"],
     ]);
+});
+// El empaque no guarda consumo (2026-12-11): etiquetas y otros traen su Cantidad y, si va por pallet, la Forma de consumo.
+it("labels and other materials need their quantity; the consumption basis is only for them and accepts Por caja or Por pallet", async () => {
+    expect(await issueKeys([
+        [...configurationRow, "pallet", "Paletizado", "INCLUIDO SIEMPRE", "Separador genérico", 2, "Por unidad"],
+        ["C1", "", "", "", "", "", "", "pallet", "Paletizado", "INCLUIDO SIEMPRE", "Tarima del kit", "", "Por pallet"],
+    ])).toEqual([[2, "Forma de consumo", "errors.generic_packaging_import_basis"], [3, "Material", "errors.generic_packaging_import_pallet_kit"]]);
+    // A file made before the column existed still works: labels then go per box.
+    const plan = await planGenericImport(await excel([[...configurationRow, "pallet", "Paletizado", "INCLUIDO SIEMPRE", "Separador genérico", 2]], undefined, [...GENERIC_COLUMNS]));
+    expect(plan.issues).toEqual([]);
+    expect(plan.profiles[0].input.groups[0].options).toEqual([{ packagingId: 20, quantityBasis: "per_box", quantityValue: 2 }]);
 });
 it("rejects existing references, ambiguous names, unknown catalog values and empty files", async () => {
     (Profile.findAll as jest.Mock).mockResolvedValue([{ reference: "c1" }]);
@@ -123,7 +134,8 @@ it("structural problems stop before reading rows; formulas and changed previews 
 it("downloads a single data worksheet with dropdowns, plus hidden lists and instructions", async () => {
     const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(await buildGenericTemplate() as never);
     expect(workbook.worksheets.map(sheet => sheet.name)).toEqual([GENERIC_SHEET, "Catalogos", "Instrucciones"]);
-    expect(workbook.getWorksheet(GENERIC_SHEET)!.getRow(1).values).toEqual([undefined, ...GENERIC_COLUMNS]);
+    expect(workbook.getWorksheet(GENERIC_SHEET)!.getRow(1).values).toEqual([undefined, ...GENERIC_COLUMNS, GENERIC_BASIS_COLUMN]);
+    expect(workbook.getWorksheet(GENERIC_SHEET)!.getCell("M2").dataValidation.formulae).toEqual(['"Por caja,Por pallet"']);
     expect(workbook.getWorksheet(GENERIC_SHEET)!.getCell("J2").dataValidation.formulae).toEqual(['"INCLUIDO SIEMPRE,ELIGE UNO,OPCIONAL"']);
     expect(workbook.getWorksheet("Catalogos")!.state).toBe("hidden");
 });

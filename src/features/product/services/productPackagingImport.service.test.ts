@@ -299,7 +299,7 @@ describe("Excel associations: preview and confirmation", () => {
     it("rejects a stale preview after a volume cost changes even when the base price stays the same", async () => {
         const buffer = await excel([unit])
         const result = await service.previewProductPackagingImport(buffer)
-        Object.assign(packagings[0], { mediumVolumeMinimumQuantity: 25000, mediumVolumeUnitCost: 0.5 })
+        Object.assign(packagings[0], { mediumVolumeUnitCost: 0.5 })
         await expect(service.confirmProductPackagingImport(buffer, result.previewHash)).rejects.toMatchObject({ statusCode: 409, key: "errors.packaging_association_import.stale_preview" })
         noWrites()
     })
@@ -340,13 +340,12 @@ describe("Excel associations: preview and confirmation", () => {
 describe("simplified four-column associations", () => {
     const fields = ["skuCode", "packagingCode", "group", "isDefault"] as const
     const simpleBox = { ...box, quantityBasis: undefined, quantity: undefined }
+    // Sin cantidad en el Excel, la regla sale del tipo del material (el empaque no guarda consumo, 2026-12-11).
     beforeEach(() => {
-        for (const [index, basis, value] of [[1, "per_box", 1], [2, "per_pallet", 4], [3, "per_pallet", 1], [4, "per_pallet", 93.3], [6, "per_box", 1]] as const) {
-            packagings[index].defaultQuantityBasis = basis
-            packagings[index].defaultQuantityValue = value
-        }
+        for (const [index, materialType] of [[1, "CAJA"], [2, "ESQUINERO"], [3, "TARIMA"], [4, "STRETCH"], [6, "CAJA"]] as const) packagings[index].materialType = materialType
+        variants[0].usesPalletKit = false
     })
-    it("copies all catalog pallet rules and enriches preview from catalog and variant", async () => {
+    it("copies each type's pallet rule and enriches preview from catalog and variant", async () => {
         variants[0].boxesPerPallet = 198
         const buffer = await excel([unit, simpleBox, { ...unit, packagingCode: "MP-C" }, { ...unit, packagingCode: "MP-T" }, { ...unit, packagingCode: "MP-S" }], [...fields])
         const preview = await service.previewProductPackagingImport(buffer)
@@ -357,17 +356,16 @@ describe("simplified four-column associations", () => {
         expect(PalletMaterial.create).toHaveBeenCalledWith(expect.objectContaining({ packagingId: 21, quantityBasis: "per_box", quantityValue: 1 }), { transaction })
         expect(transaction.staged.some(value => (value as { quantityValue?: number }).quantityValue === 198)).toBe(false)
     })
-    it.each([{}, { defaultQuantityBasis: "per_box" }, { defaultQuantityValue: 1 }, { defaultQuantityBasis: "per_box", defaultQuantityValue: 0 }])("blocks new associations with missing/invalid catalog configuration %j", async defaults => {
-        delete packagings[1].defaultQuantityBasis; delete packagings[1].defaultQuantityValue
-        Object.assign(packagings[1], defaults)
+    it("blocks a new label (OTRO) association without its quantity", async () => {
+        packagings[1].materialType = "OTRO"
         const result = await service.previewProductPackagingImport(await excel([simpleBox], [...fields]))
         expect(result.rows[0].issues).toContainEqual(expect.objectContaining({ key: "errors.packaging_association_import.missing_consumption", params: { code: "MP-B" } }))
         noWrites()
     })
-    it("preserves an existing override without requiring current catalog defaults", async () => {
+    it("preserves an existing override even for a label without a type rule", async () => {
         const update = jest.fn()
         existing = [{ id: 100, productVariantId: 10, packagingId: 21, optionGroupId: null, optionGroup: null, quantityBasis: "per_pallet", quantityValue: "7.00", isDefault: false, isActive: true, update }]
-        delete packagings[1].defaultQuantityBasis; delete packagings[1].defaultQuantityValue
+        packagings[1].materialType = "OTRO"
         const buffer = await excel([{ ...unit, packagingCode: "MP-B" }], [...fields])
         const result = await service.previewProductPackagingImport(buffer)
         expect(result.rows[0]).toMatchObject({ action: "unchanged", quantity: 7, quantityBasis: "per_pallet", ruleSource: "association" })
@@ -388,11 +386,10 @@ describe("simplified four-column associations", () => {
         const result = await service.previewProductPackagingImport(await excel([unit], [...fields]))
         expect(result.rows[0]).toMatchObject({ action: "unchanged", quantity: 2, ruleSource: "association" })
     })
-    it("blank consumption cells in the extended template preserve saved rules and use catalog defaults for new rows", async () => {
-        packagings[1].defaultQuantityBasis = "per_box"; packagings[1].defaultQuantityValue = 2
+    it("blank consumption cells in the extended template preserve saved rules and use the type's rule for new rows", async () => {
         const preview = await service.previewProductPackagingImport(await excel([simpleBox]))
         expect(preview.summary.error).toBe(0)
-        expect(preview.rows[0]).toMatchObject({ quantityBasis: "per_box", quantity: 2, quantityPerPallet: 80, ruleSource: "catalog" })
+        expect(preview.rows[0]).toMatchObject({ quantityBasis: "per_box", quantity: 1, quantityPerPallet: 40, ruleSource: "catalog" })
         existing = [{ id: 100, productVariantId: 10, packagingId: 21, optionGroupId: 4, optionGroup: "Renamed box group", quantityBasis: "per_box", quantityValue: 3, isDefault: true, isActive: true }]
         const saved = await service.previewProductPackagingImport(await excel([simpleBox]))
         expect(saved.summary.error).toBe(0)
@@ -408,15 +405,14 @@ describe("simplified four-column associations", () => {
             const result = await service.previewProductPackagingImport(await excel(rows, [...fields]))
             expect(result.rows.every(row => row.issues.some(issue => issue.key.endsWith(".defaults")))).toBe(true)
         }
-        packagings[6].defaultQuantityValue = 2
-        const result = await service.previewProductPackagingImport(await excel([simpleBox, { ...simpleBox, packagingCode: "MP-B2", isDefault: "NO" }], [...fields]))
+        const result = await service.previewProductPackagingImport(await excel([simpleBox, { ...simpleBox, packagingCode: "MP-B2", isDefault: "NO", quantityBasis: "per_box", quantity: 2 }]))
         expect(result.rows.every(row => row.issues.some(issue => issue.key.endsWith(".group_quantity")))).toBe(true)
     })
-    it.each(["defaultQuantityBasis", "defaultQuantityValue"])("requires repreview after %s changes, including unchanged associations", async field => {
+    it("requires repreview after the material type changes, including unchanged associations", async () => {
         existing = [{ id: 100, productVariantId: 10, packagingId: 21, optionGroupId: null, optionGroup: null, quantityBasis: "per_pallet", quantityValue: 7, isDefault: false, isActive: true }]
         const buffer = await excel([{ ...unit, packagingCode: "MP-B" }], [...fields])
         const first = await service.previewProductPackagingImport(buffer)
-        packagings[1][field] = field === "defaultQuantityBasis" ? "per_pallet" : 5
+        packagings[1].materialType = "OTRO"
         const second = await service.previewProductPackagingImport(buffer)
         expect(second.rows[0].action).toBe("unchanged")
         expect(second.previewHash).not.toBe(first.previewHash)
@@ -447,7 +443,7 @@ it("rejects non-finite variant logistics before returning a non-finite reference
     noWrites()
 })
 it("requires SI/NO in new grouped rows while retaining legacy boolean aliases", async () => {
-    packagings[1].defaultQuantityBasis = "per_box"; packagings[1].defaultQuantityValue = 1
+    packagings[1].materialType = "CAJA"
     const fields = ["skuCode", "packagingCode", "group", "isDefault"] as (keyof typeof columns)[]
     const result = await service.previewProductPackagingImport(await excel([{ ...box, isDefault: "TRUE" }], fields))
     expect(result.rows[0].issues).toContainEqual(expect.objectContaining({ key: "errors.packaging_association_import.boolean" }))
@@ -456,12 +452,12 @@ it("requires SI/NO in new grouped rows while retaining legacy boolean aliases", 
 
 describe("pallet kit restriction in the SKU packaging import", () => {
     it("rejects tarima, esquinero or stretch rows for a SKU that uses the pallet kit", async () => {
-        packagings.push({ id: 27, code: "MP-ESQ", displayName: "Esquinero cliente", packagingRole: "pallet", materialType: "ESQUINERO", isActive: true, unitCost: 2, defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4 })
+        packagings.push({ id: 27, code: "MP-ESQ", displayName: "Esquinero cliente", packagingRole: "pallet", materialType: "ESQUINERO", isActive: true, unitCost: 2 })
         variants[0].usesPalletKit = true
         await expectIssue({ skuCode: "PTC123", packagingCode: "MP-ESQ", quantityBasis: "per_pallet", quantity: 4 }, "pallet_kit_type")
     })
     it("accepts them for a SKU that keeps its own palletizing", async () => {
-        packagings.push({ id: 27, code: "MP-ESQ", displayName: "Esquinero cliente", packagingRole: "pallet", materialType: "ESQUINERO", isActive: true, unitCost: 2, defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4 })
+        packagings.push({ id: 27, code: "MP-ESQ", displayName: "Esquinero cliente", packagingRole: "pallet", materialType: "ESQUINERO", isActive: true, unitCost: 2 })
         variants[0].usesPalletKit = false
         const result = await service.previewProductPackagingImport(await excel([{ skuCode: "PTC123", packagingCode: "MP-ESQ", quantityBasis: "per_pallet", quantity: 4 }]))
         expect(result.rows[0].issues.filter(issue => issue.key.endsWith("pallet_kit_type"))).toEqual([])

@@ -181,7 +181,7 @@ suite("complete application on an owned isolated PostgreSQL cluster (explicitly 
         expect(Number(pound.baseFactor)).toBe(453.592)
         // Economic values in this test are deliberately synthetic: 453.592 USD/lb = 1 USD/g.
         const material = await model("RawMaterial").create({ code: "SYNTHETIC-MP-001", displayName: "Synthetic material", urlSlug: "synthetic-material", ingredientType: "other", costPerUnit: 453.592, costUnitId: pound.id })
-        await model("ProductRawMaterial").create({ productId: product.id, rawMaterialId: material.id, percentage: 100 })
+        await model("ProductRawMaterial").create({ productId: product.id, rawMaterialId: material.id, poundsPerBox: 0.661387 })
         const ingredient = await model("Ingredient").create({ code: "SYNTHETIC-ING-001", displayName: "Synthetic ingredient", urlSlug: "synthetic-ingredient", costPerUnit: 453.592, costUnitId: pound.id })
         await model("ProductIngredient").create({ productId: product.id, ingredientId: ingredient.id, grams: 1, referenceNetWeightGrams: 100 })
         const unit = await model("Packaging").create({ code: "SYNTHETIC-UNIT", displayName: "Synthetic unit", packagingRole: "unit", materialType: "INDIVIDUAL", unitCost: 0.25 })
@@ -189,8 +189,8 @@ suite("complete application on an owned isolated PostgreSQL cluster (explicitly 
         const intermediate = await model("Packaging").create({ code: "SYNTHETIC-INTERMEDIATE", displayName: "Synthetic intermediate", packagingRole: "intermediate", materialType: "INTERMEDIO", unitCost: 1.5 })
         const pallet = await model("Packaging").create({ code: "SYNTHETIC-PALLET", displayName: "Synthetic pallet", packagingRole: "pallet", materialType: "OTRO", unitCost: 5 })
         for (const [type, quantity] of [["TARIMA", 1], ["ESQUINERO", 4], ["STRETCH", 93.3]] as const) {
-            const material = await model("Packaging").create({ code: `SYNTHETIC-KIT-${type}`, displayName: `Kit ${type}`, classification: "generic", packagingRole: "pallet", materialType: type, defaultQuantityBasis: "per_pallet", defaultQuantityValue: quantity, unitCost: 0 })
-            await model("PalletKitMaterial").create({ packagingId: material.id })
+            const material = await model("Packaging").create({ code: `SYNTHETIC-KIT-${type}`, displayName: `Kit ${type}`, classification: "generic", packagingRole: "pallet", materialType: type, unitCost: 0 })
+            await model("PalletKitMaterial").create({ packagingId: material.id, quantityPerPallet: quantity })
         }
         const generic = await model("Packaging").create({ code: "SYNTHETIC-GENERIC", displayName: "Synthetic generic", classification: "generic", packagingRole: "unit", materialType: "INDIVIDUAL", unitCost: 1 })
         genericPackagingId = generic.id
@@ -826,7 +826,7 @@ suite("complete application on an owned isolated PostgreSQL cluster (explicitly 
         const product = await model("Product").create({ subCategoryId: sub.id, clientId: client.id, displayName: "Generic pool product", urlSlug: "generic-pool-product" })
         const pound = await model("Unit").findOne({ where: { unitCode: "pound" } })
         const raw = await model("RawMaterial").create({ code: "GENERIC-TEST-RAW", displayName: "Generic raw", urlSlug: "generic-test-raw", ingredientType: "other", costPerUnit: 1, costUnitId: pound.id })
-        await model("ProductRawMaterial").create({ productId: product.id, rawMaterialId: raw.id, percentage: 100 })
+        await model("ProductRawMaterial").create({ productId: product.id, rawMaterialId: raw.id, poundsPerBox: 1.102311 })
         const group = await model("PackagingGroup").create({ displayName: "Generic pallets", nameKey: "generic pallets" })
         const bags = await model("PackagingGroup").create({ displayName: "Generic bags", nameKey: "generic bags" })
         const makeMaterial = async (role: string) => {
@@ -1040,7 +1040,7 @@ suite("complete application on an owned isolated PostgreSQL cluster (explicitly 
         const createdProfile = await request(server).post("/api/generic-packaging-configurations").set("Authorization", `Bearer ${adminToken}`).send(payload)
         expect(createdProfile.status).toBe(201)
         const profileId: number = createdProfile.body.data.id
-        const changedMaterial = { classification: "generic", packagingRole: "pallet", materialType: "OTRO", unitCost: 0.05, defaultQuantityBasis: "per_box", defaultQuantityValue: 1 }
+        const changedMaterial = { classification: "generic", packagingRole: "pallet", materialType: "OTRO", unitCost: 0.05 }
         const changeMaterial = () => request(server).put(`/api/packagings/${materialId}`).set("Authorization", `Bearer ${adminToken}`).send(changedMaterial)
         expect((await changeMaterial()).status).toBe(422)
         expect((await sequelize.model("Packaging").findByPk(materialId))!.get("code")).toBe(originalCode)
@@ -1058,8 +1058,7 @@ suite("complete application on an owned isolated PostgreSQL cluster (explicitly 
         expect(updatedMaterial.get("packagingRole")).toBe("pallet")
         expect(updatedMaterial.get("materialType")).toBe("OTRO")
         expect(Number(updatedMaterial.get("unitCost"))).toBe(0.05)
-        expect(updatedMaterial.get("defaultQuantityBasis")).toBe("per_box")
-        expect(Number(updatedMaterial.get("defaultQuantityValue"))).toBe(1)
+        expect(updatedMaterial.get("defaultQuantityBasis")).toBeUndefined()
         expect((await saveProfile(removedPayload)).status).toBe(200)
         await expect(oldAssignment!.update({ isActive: true })).rejects.toMatchObject({ original: { constraint: "generic_packaging_assignment" } })
         expect((await saveProfile(payload)).status).toBe(422)
@@ -1073,7 +1072,7 @@ suite("complete application on an owned isolated PostgreSQL cluster (explicitly 
     }, 30000)
 
     test("changing an associated pallet material type is rejected without modifying the catalog or SKU", async () => {
-        const material = await sequelize.model("Packaging").create({ code: "AUDIT-TYPE", displayName: "Audit box", classification: "specific", packagingRole: "pallet", materialType: "CAJA", defaultQuantityBasis: "per_box", defaultQuantityValue: 1, unitCost: 2 })
+        const material = await sequelize.model("Packaging").create({ code: "AUDIT-TYPE", displayName: "Audit box", classification: "specific", packagingRole: "pallet", materialType: "CAJA", unitCost: 2 })
         const association = await sequelize.model("ProductVariantPalletMaterial").create({ productVariantId: variantId, packagingId: material.id, quantityBasis: "per_box", quantityValue: 1 })
         const before = material.toJSON()
         try {
@@ -1171,10 +1170,10 @@ suite("complete application on an owned isolated PostgreSQL cluster (explicitly 
         const kit = model("PalletKitMaterial"), packaging = model("Packaging")
         const before = await kit.findAll()
         const original = before.map((row: any) => ({ id: row.id, palletClientIds: row.palletClientIds }))
-        const createPallet = (code: string, unitCost: number) => packaging.create({ code, displayName: code, classification: "generic", packagingRole: "pallet", materialType: "TARIMA", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 1, unitCost })
+        const createPallet = (code: string, unitCost: number) => packaging.create({ code, displayName: code, classification: "generic", packagingRole: "pallet", materialType: "TARIMA", unitCost })
         const standard = await createPallet("SYNTHETIC-PALLET-DEFAULT", 12)
         const special = await createPallet("SYNTHETIC-PALLET-EXCEPTION", 21)
-        await kit.bulkCreate([{ packagingId: standard.id }, { packagingId: special.id }])
+        await kit.bulkCreate([{ packagingId: standard.id, quantityPerPallet: 1 }, { packagingId: special.id, quantityPerPallet: 1 }])
         const admin = { Authorization: `Bearer ${adminToken}` }
         const rules = { defaultPackagingId: standard.id, overrides: [{ clientId: client.id, packagingId: special.id }] }
         try {

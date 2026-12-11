@@ -5,7 +5,7 @@ import ProductVariant from "../models/ProductVariant.model"
 import Presentation from "../../presentation/models/Presentation.model"
 import { AppError, NotFoundError } from "../../../shared/errors/AppError"
 import { CreateProductRawMaterialInput, UpdateProductRawMaterialInput } from "../schemas/productRawMaterial.schema"
-import { RECIPE_TOLERANCE_PERCENT, boxWeightPounds, displayPounds, hasPounds } from "../../../shared/utils/recipePounds.util"
+import { RECIPE_TOLERANCE_PERCENT, boxWeightPounds, displayPounds } from "../../../shared/utils/recipePounds.util"
 
 async function listProductRawMaterials(): Promise<ProductRawMaterial[]> {
     return ProductRawMaterial.findAll({ where: { isActive: true }, order: NEWEST_FIRST })
@@ -26,8 +26,8 @@ async function assertRecipePoundsCeiling(productId: number, excludeRowId: number
     const boxPounds = variant ? boxWeightPounds(variant.bagsPerBox, variant.sizePresentation?.netWeightGrams) : null
     if (!boxPounds) return
     const siblings = await ProductRawMaterial.findAll({ where: { productId, isActive: true } })
-    const total = siblings.filter(row => row.id !== excludeRowId && hasPounds(row))
-        .reduce((sum, row) => sum.plus(row.poundsPerBox as number), new Decimal(poundsPerBox))
+    const total = siblings.filter(row => row.id !== excludeRowId)
+        .reduce((sum, row) => sum.plus(row.poundsPerBox), new Decimal(poundsPerBox))
     if (total.dividedBy(boxPounds).times(100).minus(100).gt(RECIPE_TOLERANCE_PERCENT)) {
         throw new AppError(422, "errors.product_raw_material_pounds_ceiling_exceeded", {
             totalPounds: displayPounds(total), boxPounds: displayPounds(boxPounds),
@@ -37,17 +37,15 @@ async function assertRecipePoundsCeiling(productId: number, excludeRowId: number
 
 async function createProductRawMaterial(input: CreateProductRawMaterialInput): Promise<ProductRawMaterial> {
     await assertRecipePoundsCeiling(input.productId, null, input.poundsPerBox)
-    return ProductRawMaterial.create({ ...input, percentage: null })
+    return ProductRawMaterial.create({ ...input })
 }
 
 async function updateProductRawMaterial(id: number, input: UpdateProductRawMaterialInput): Promise<ProductRawMaterial> {
     const productRawMaterial = await getProductRawMaterialById(id)
     const effectiveProductId = input.productId ?? productRawMaterial.productId
-    const poundsPerBox = input.poundsPerBox ?? (hasPounds(productRawMaterial) ? Number(productRawMaterial.poundsPerBox) : null)
-    // Una fila anterior (solo %) se pasa a libras al editarla; sin libras no se puede dejar.
-    if (poundsPerBox === null) throw new AppError(422, "errors.product_raw_material_pounds_required")
+    const poundsPerBox = input.poundsPerBox ?? Number(productRawMaterial.poundsPerBox)
     await assertRecipePoundsCeiling(effectiveProductId, productRawMaterial.id, poundsPerBox)
-    return productRawMaterial.update({ ...input, poundsPerBox, percentage: null })
+    return productRawMaterial.update({ ...input, poundsPerBox })
 }
 
 async function deleteProductRawMaterial(id: number): Promise<void> {

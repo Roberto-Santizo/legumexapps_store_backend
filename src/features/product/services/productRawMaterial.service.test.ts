@@ -41,9 +41,9 @@ describe("esquema: la receta se captura en libras por caja", () => {
 })
 
 describe("productRawMaterialService.createProductRawMaterial", () => {
-    it("guarda las libras y deja el % vacío (se deriva con el SKU)", async () => {
+    it("guarda solo las libras: el % no se guarda, se deriva con el SKU", async () => {
         await productRawMaterialService.createProductRawMaterial({ productId: 1, rawMaterialId: 9, poundsPerBox: 1.44 })
-        expect(mockCreate).toHaveBeenCalledWith({ productId: 1, rawMaterialId: 9, poundsPerBox: 1.44, percentage: null })
+        expect(mockCreate).toHaveBeenCalledWith({ productId: 1, rawMaterialId: 9, poundsPerBox: 1.44 })
     })
 
     it("permite una receta incompleta mientras se arma fila por fila", async () => {
@@ -53,7 +53,7 @@ describe("productRawMaterialService.createProductRawMaterial", () => {
     })
 
     it("rechaza si la receta pasaría el peso de la caja, con las libras en el mensaje", async () => {
-        mockFindAll.mockResolvedValue([{ id: 1, poundsPerBox: "10" }, { id: 2, percentage: 40 }])
+        mockFindAll.mockResolvedValue([{ id: 1, poundsPerBox: "10" }])
         await expect(productRawMaterialService.createProductRawMaterial({ productId: 1, rawMaterialId: 9, poundsPerBox: 8.2 }))
             .rejects.toMatchObject({ statusCode: 422, key: "errors.product_raw_material_pounds_ceiling_exceeded", params: { totalPounds: 18.2, boxPounds: 18 } })
         expect(mockCreate).not.toHaveBeenCalled()
@@ -79,23 +79,16 @@ describe("productRawMaterialService.updateProductRawMaterial", () => {
         return value
     }
 
-    it("una fila anterior (solo %) se pasa a libras al editarla y borra el %", async () => {
-        const row = existing({ percentage: 50, poundsPerBox: null })
+    it("cambia las libras de la fila", async () => {
+        const row = existing({ poundsPerBox: "4.5" })
         await productRawMaterialService.updateProductRawMaterial(5, { poundsPerBox: 9 })
-        expect(row.update).toHaveBeenCalledWith({ poundsPerBox: 9, percentage: null })
-    })
-
-    it("una fila anterior no se puede dejar sin libras", async () => {
-        const row = existing({ percentage: 50, poundsPerBox: null })
-        await expect(productRawMaterialService.updateProductRawMaterial(5, { displayOrder: 3 }))
-            .rejects.toMatchObject({ key: "errors.product_raw_material_pounds_required" })
-        expect(row.update).not.toHaveBeenCalled()
+        expect(row.update).toHaveBeenCalledWith({ poundsPerBox: 9 })
     })
 
     it("sin libras en el input revalida con las guardadas", async () => {
         const row = existing({ poundsPerBox: "4.5" })
         await productRawMaterialService.updateProductRawMaterial(5, { displayOrder: 3 })
-        expect(row.update).toHaveBeenCalledWith({ displayOrder: 3, poundsPerBox: 4.5, percentage: null })
+        expect(row.update).toHaveBeenCalledWith({ displayOrder: 3, poundsPerBox: 4.5 })
     })
 
     it("excluye la propia fila del total y revisa el producto efectivo", async () => {

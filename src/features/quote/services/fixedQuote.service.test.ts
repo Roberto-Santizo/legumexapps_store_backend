@@ -120,7 +120,7 @@ test("representative without clients receives no fixed products or juices", asyn
     expect(Juice.findAll).not.toHaveBeenCalled()
 })
 test("a juice SKU that uses the pallet kit adds it per pallet like any other product", async () => {
-    const kitMaterial = (id: number, materialType: string, unitCost: string, quantity: string) => ({ id, code: `GEN-PAL-${id}`, displayName: materialType, materialType, unitCost, defaultQuantityBasis: "per_pallet", defaultQuantityValue: quantity })
+    const kitMaterial = (id: number, materialType: string, unitCost: string, quantity: string) => ({ id, code: `GEN-PAL-${id}`, displayName: materialType, materialType, unitCost, kitQuantityPerPallet: Number(quantity) })
     jest.mocked(loadPalletKit).mockResolvedValue([{ type: "TARIMA", options: [kitMaterial(901, "TARIMA", "10", "1.00")] }, { type: "ESQUINERO", options: [kitMaterial(902, "ESQUINERO", "2", "4.00")] }, { type: "STRETCH", options: [kitMaterial(903, "STRETCH", "0.05", "93.30")] }] as never)
     variant.usesPalletKit = true
     variant.palletMaterials = []

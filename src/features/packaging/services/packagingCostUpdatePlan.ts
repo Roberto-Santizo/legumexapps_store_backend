@@ -27,7 +27,6 @@ export interface StoredPackagingCosts {
     unitCost: Stored
     lowVolumeMaximumQuantity: Stored
     mediumVolumeMaximumQuantity: Stored
-    mediumVolumeMinimumQuantity: Stored
     mediumVolumeUnitCost: Stored
     highVolumeUnitCost: Stored
     highVolumeMaximumQuantity: Stored
@@ -88,7 +87,6 @@ export function currentCostValues(packaging: StoredPackagingCosts): CostValues {
         ...effectiveLimits({
             lowVolumeMaximumQuantity: num(packaging.lowVolumeMaximumQuantity),
             mediumVolumeMaximumQuantity: num(packaging.mediumVolumeMaximumQuantity),
-            mediumVolumeMinimumQuantity: num(packaging.mediumVolumeMinimumQuantity),
             highVolumeMaximumQuantity: num(packaging.highVolumeMaximumQuantity),
             fourthVolumeMaximumQuantity: num(packaging.fourthVolumeMaximumQuantity),
         }),
@@ -194,7 +192,6 @@ export function packagingCostUpdateValues(change: PackagingCostChange): Record<s
     }
     if (change.classification !== "generic") {
         for (const field of LIMIT_FIELDS) values[field] = text(change.next[field])
-        values.mediumVolumeMinimumQuantity = null
     }
     return values
 }

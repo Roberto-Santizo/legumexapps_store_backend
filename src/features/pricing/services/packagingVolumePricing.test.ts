@@ -3,7 +3,7 @@ import Packaging from "../../packaging/models/Packaging.model"
 import { resolvePackagingCost } from "./packagingVolumePricing"
 import { buildUnitMaterialLine, buildIntermediateMaterialLine, buildPalletMaterialLine } from "./quoteCostLines"
 
-const prices = () => ({ code: "BAG-1", classification: "specific", unitCost: "0.12", lowVolumeMaximumQuantity: "5000", mediumVolumeMaximumQuantity: "25000", mediumVolumeUnitCost: "0.10", highVolumeMinimumQuantity: "50000", highVolumeUnitCost: "0.08" })
+const prices = () => ({ code: "BAG-1", classification: "specific", unitCost: "0.12", lowVolumeMaximumQuantity: "5000", mediumVolumeMaximumQuantity: "25000", mediumVolumeUnitCost: "0.10", highVolumeUnitCost: "0.08" })
 const fourTierPrices = () => ({ ...prices(), mediumVolumeMaximumQuantity: "10000", highVolumeMaximumQuantity: "15000", fourthVolumeMaximumQuantity: "20000", fourthVolumeUnitCost: "0.06" })
 
 test.each([
@@ -75,14 +75,14 @@ test.each([
 })
 
 test("missing high tier falls back to medium and a single price applies to every quantity", () => {
-    const mediumOnly = { ...prices(), highVolumeMinimumQuantity: null, highVolumeUnitCost: null }
+    const mediumOnly = { ...prices(), highVolumeUnitCost: null }
     expect(resolvePackagingCost(mediumOnly, new Decimal(50000)).volumePricing).toMatchObject({ tier: "high", priceTier: "medium" })
-    const baseOnly = { ...mediumOnly, mediumVolumeMinimumQuantity: null, mediumVolumeUnitCost: null }
+    const baseOnly = { ...mediumOnly, mediumVolumeUnitCost: null }
     for (const quantity of [5000, 25000, 50000]) expect(resolvePackagingCost(baseOnly, new Decimal(quantity)).unitCost.toString()).toBe("0.12")
 })
 
 test("a missing middle tier never applies the high-volume cost below its minimum", () => {
-    const highOnly = { ...prices(), mediumVolumeMinimumQuantity: null, mediumVolumeUnitCost: null }
+    const highOnly = { ...prices(), mediumVolumeUnitCost: null }
     expect(resolvePackagingCost(highOnly, new Decimal(25000)).volumePricing).toMatchObject({ tier: "medium", priceTier: "base" })
     expect(resolvePackagingCost(highOnly, new Decimal(50000)).volumePricing?.tier).toBe("high")
 })
@@ -154,8 +154,8 @@ test("each product is priced independently and saved line values do not change w
     expect(first).toMatchObject({ unitCost: 0.12, lineTotal: 360, volumePricing: { tier: "base" } })
 })
 
-test("legacy 25000/50000 references no longer delay the middle or cheapest prices", () => {
-    const legacy = { code: "LEGACY", classification: "specific", unitCost: 3, mediumVolumeMinimumQuantity: 25000, mediumVolumeUnitCost: 2, highVolumeMinimumQuantity: 50000, highVolumeUnitCost: 1 }
+test("without stored limits the default inclusive boundaries apply to every price", () => {
+    const legacy = { code: "LEGACY", classification: "specific", unitCost: 3, mediumVolumeUnitCost: 2, highVolumeUnitCost: 1 }
     expect(resolvePackagingCost(legacy, new Decimal(5472))).toMatchObject({ volumePricing: { tier: "medium", priceTier: "medium" } })
     expect(resolvePackagingCost(legacy, new Decimal(25001)).unitCost.toNumber()).toBe(1)
 })

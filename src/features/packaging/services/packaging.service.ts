@@ -4,7 +4,7 @@ import { Op, Transaction, WhereOptions } from "sequelize"
 import Packaging from "../models/Packaging.model"
 import { lockGenericCodes, nextGenericCodes } from "./packagingCode.service"
 import { buildPackagingImportTemplate, PACKAGING_IMPORT_SHEETS } from "./packagingImportTemplate"
-import { PACKAGING_MATERIAL_TYPES, PALLET_MATERIAL_TYPES, fixedPalletConsumption, type PalletMaterialType } from "../constants/packagingMaterialType.constant"
+import { PACKAGING_MATERIAL_TYPES, PALLET_MATERIAL_TYPES, type PalletMaterialType } from "../constants/packagingMaterialType.constant"
 import PalletKitMaterial from "../../palletKit/models/PalletKitMaterial.model"
 import UnitMaterial from "../../product/models/ProductVariantUnitMaterial.model"
 import IntermediateMaterial from "../../product/models/ProductVariantIntermediateMaterial.model"
@@ -12,7 +12,7 @@ import PalletMaterial from "../../product/models/ProductVariantPalletMaterial.mo
 import GenericMaterial from "../../genericPackaging/models/GenericPackagingConfigurationMaterial.model"
 import { packagingVolumePricingSchema } from "../schemas/packagingVolumePricing.schema"
 import { AppError, BulkImportError, NotFoundError, RowIssue } from "../../../shared/errors/AppError"
-import { CreatePackagingInput, PackagingImportInput, UpdatePackagingInput, packagingDefaultsSchema, PackagingQuery, importLegacyPackagingSchema } from "../schemas/packaging.schema"
+import { CreatePackagingInput, PackagingImportInput, UpdatePackagingInput, PackagingQuery, importLegacyPackagingSchema } from "../schemas/packaging.schema"
 import { NEWEST_FIRST, paginate, PaginatedResult, PaginationParams } from "../../../shared/utils/pagination.util"
 import {
     ImportCellValue,
@@ -28,7 +28,6 @@ import {
     PACKAGING_IMPORT_COLUMNS,
     PACKAGING_IMPORT_VOLUME_FIELDS,
     PACKAGING_ROLE_LABELS,
-    QUANTITY_BASIS_LABELS,
     PACKAGING_ROLE_LABEL_TO_KEY,
     PackagingImportField,
     REQUIRED_PACKAGING_IMPORT_FIELDS,
@@ -78,18 +77,17 @@ async function createPackaging(input: CreatePackagingInput): Promise<Packaging> 
     })
 }
 
-// The stored type and its catalog consumption. Unit and intermediate materials take the level's type; pallet
-// materials need one: fixed types (caja, tarima, esquinero, stretch) take their rule, OTRO is set per association.
-// Editing a pallet material without sending a type keeps its type and consumption.
+// The stored type. Unit and intermediate materials take the level's type; pallet materials need one (caja,
+// tarima, esquinero, stretch u OTRO). Editing a pallet material without sending a type keeps it. The material
+// keeps no consumption: the formula, the association or the pallet kit say how much is used (2026-12-11).
 function resolveMaterialType<T extends UpdatePackagingInput>(input: T, current?: Packaging) {
     const { materialType, ...values } = input
-    if (input.packagingRole === "unit") return { ...values, materialType: "INDIVIDUAL" as const, defaultQuantityBasis: null, defaultQuantityValue: null }
-    if (input.packagingRole === "intermediate") return { ...values, materialType: "INTERMEDIO" as const, defaultQuantityBasis: null, defaultQuantityValue: null }
+    if (input.packagingRole === "unit") return { ...values, materialType: "INDIVIDUAL" as const }
+    if (input.packagingRole === "intermediate") return { ...values, materialType: "INTERMEDIO" as const }
     const keep = !materialType && current?.packagingRole === "pallet"
     const type = (materialType ?? (keep ? current.materialType : undefined)) as PalletMaterialType | undefined
     if (!type || !PALLET_MATERIAL_TYPES.includes(type)) throw new AppError(422, "errors.packaging_import_material_type")
-    if (keep || type === "OTRO") return { ...values, materialType: type }
-    return { ...values, materialType: type, ...fixedPalletConsumption(type) }
+    return { ...values, materialType: type }
 }
 
 // A kit material must stay an active generic pallet material of its kit type while it is in the kit.
@@ -124,9 +122,7 @@ async function applyPackagingUpdate(packaging: Packaging, input: UpdatePackaging
     const volumePricing = packagingVolumePricingSchema.safeParse({
         lowVolumeMaximumQuantity: packaging.lowVolumeMaximumQuantity == null ? null : Number(packaging.lowVolumeMaximumQuantity),
         mediumVolumeMaximumQuantity: packaging.mediumVolumeMaximumQuantity == null ? null : Number(packaging.mediumVolumeMaximumQuantity),
-        mediumVolumeMinimumQuantity: packaging.mediumVolumeMinimumQuantity == null ? null : Number(packaging.mediumVolumeMinimumQuantity),
         mediumVolumeUnitCost: packaging.mediumVolumeUnitCost == null ? null : Number(packaging.mediumVolumeUnitCost),
-        highVolumeMinimumQuantity: packaging.highVolumeMinimumQuantity == null ? null : Number(packaging.highVolumeMinimumQuantity),
         highVolumeUnitCost: packaging.highVolumeUnitCost == null ? null : Number(packaging.highVolumeUnitCost),
         highVolumeMaximumQuantity: packaging.highVolumeMaximumQuantity == null ? null : Number(packaging.highVolumeMaximumQuantity),
         fourthVolumeMaximumQuantity: packaging.fourthVolumeMaximumQuantity == null ? null : Number(packaging.fourthVolumeMaximumQuantity),
@@ -144,8 +140,6 @@ async function applyPackagingUpdate(packaging: Packaging, input: UpdatePackaging
             throw new AppError(422, "errors.packaging_material_type_in_use")
         }
     }
-    const effective = packagingDefaultsSchema.safeParse({ defaultQuantityBasis: packaging.defaultQuantityBasis, defaultQuantityValue: packaging.defaultQuantityValue == null ? null : Number(packaging.defaultQuantityValue), ...values })
-    if (!effective.success) throw new AppError(422, "errors.packaging_consumption_defaults")
     const changes = { ...values, ...(input.displayNameEn !== undefined ? { displayNameEn: input.displayNameEn?.trim() || null } : {}) }
     return packaging.update(changes, { transaction })
 }
@@ -325,23 +319,13 @@ function processPackagingImportRow(
     if (resolvedRole && (resolvedRole === "pallet" ? !palletType : typeKey && declaredType !== levelType)) {
         ctx.rowIssues.push({ row: rowNumber, field: "materialType", key: "errors.packaging_import_material_type" })
     }
-    const rawBasis = readImportCell(row, columnIndexByField.get("defaultQuantityBasis"))
-    const rawQuantity = readImportCell(row, columnIndexByField.get("defaultQuantityValue"))
-    const basisText = String(rawBasis ?? "").trim()
-    const basis = basisText === "" ? "" : labelKey(QUANTITY_BASIS_LABELS, basisText) ?? ""
-    if (basisText !== "" && !basis) ctx.rowIssues.push(unknownValue(ctx, "defaultQuantityBasis", rawBasis, QUANTITY_BASIS_LABELS))
-    const quantity = String(rawQuantity ?? "").trim()
-    const hasConsumption = basisText !== "" || quantity !== ""
-    if (hasConsumption && palletType !== "OTRO") ctx.rowIssues.push({ row: rowNumber, field: "defaultQuantityBasis", key: "errors.packaging_import_other_consumption" })
     const volumePricing: Partial<Record<typeof PACKAGING_IMPORT_VOLUME_FIELDS[number], number>> = {}
     for (const field of PACKAGING_IMPORT_VOLUME_FIELDS) {
         const raw = readImportCell(row, columnIndexByField.get(field))
         if (raw != null && String(raw).trim() !== "") volumePricing[field] = parseExactNumber(raw)
     }
     const candidate = { ...baseCandidate, displayNameEn, classification, materialType: palletType ?? levelType,
-        ...volumePricing,
-        ...(palletType && palletType !== "OTRO" ? fixedPalletConsumption(palletType) : {}),
-        ...(hasConsumption && palletType === "OTRO" ? { defaultQuantityBasis: basis || undefined, defaultQuantityValue: quantity ? (/^\d+(?:\.\d+)?$/.test(quantity) ? Number(quantity) : Number.NaN) : undefined } : {}) }
+        ...volumePricing }
     const { validated, issues: zodIssues } = collectPackagingZodIssues(candidate, ctx.manuallyValidatedFields, rowNumber)
     ctx.rowIssues.push(...zodIssues)
 

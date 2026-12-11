@@ -154,7 +154,7 @@ describe("carga inicial conjunta HTTP", () => {
         expect(productImportService.previewProductImport).not.toHaveBeenCalled()
     })
     it("preview accepts generic MIME and preserves the complete buffer", async () => {
-        (productImportService.previewProductImport as jest.Mock).mockResolvedValue({ issues: [], materials: [] })
+        (productImportService.previewProductImport as jest.Mock).mockResolvedValue({ issues: [], warnings: [], recipes: [], materials: [] })
         const response = await request(app).post("/api/products/bulk-import/preview")
             .set("Authorization", `Bearer ${staffToken(["products:create"])}`)
             .attach("file", validBuffer, { filename: "productos.xlsx", contentType: "application/octet-stream" })
@@ -175,7 +175,7 @@ describe("carga inicial conjunta HTTP", () => {
         expect(response.status).toBe(403)
     })
     it("preview devuelve las dos hojas sin llamar al importador", async () => {
-        const preview = { previewHash: "a".repeat(64), summary: { products: 1, variants: 1, unit: 0, intermediate: 0, pallet: 1, errors: 0, warnings: 0 }, products: [{ skuCode: "NEW" }], materials: [{ quantity: 1, quantityBasis: "per_box", issues: [], warnings: [] }], issues: [] }
+        const preview = { previewHash: "a".repeat(64), summary: { products: 1, variants: 1, recipes: 1, unit: 0, intermediate: 0, pallet: 1, errors: 0, warnings: 0 }, products: [{ skuCode: "NEW" }], recipes: [{ skuCode: "NEW", code: "PCS1", poundsPerBox: 18 }], materials: [{ quantity: 1, quantityBasis: "per_box", issues: [], warnings: [] }], issues: [], warnings: [] }
         ;(productImportService.previewProductImport as jest.Mock).mockResolvedValue(preview)
         const response = await request(app).post("/api/products/bulk-import/preview")
             .set("Authorization", `Bearer ${staffToken(["products:create"])}`)
@@ -183,12 +183,13 @@ describe("carga inicial conjunta HTTP", () => {
         expect(response.status).toBe(200)
         expect(response.body.data.summary).toEqual(preview.summary)
         expect(response.body.data.products).toEqual(preview.products)
+        expect(response.body.data.recipes).toEqual(preview.recipes)
         expect(response.body.data.materials[0].consumptionRule).toBeDefined()
         expect(productImportService.bulkImportProducts).not.toHaveBeenCalled()
         expect(productImportService.confirmProductImport).not.toHaveBeenCalled()
     })
     it("confirm pasa el hash y responde con todos los conteos", async () => {
-        const summary = { products: 1, variants: 1, unit: 1, intermediate: 0, pallet: 1, errors: 0, warnings: 0 }
+        const summary = { products: 1, variants: 1, recipes: 1, unit: 1, intermediate: 0, pallet: 1, errors: 0, warnings: 0 }
         ;(productImportService.confirmProductImport as jest.Mock).mockResolvedValue(summary)
         const response = await request(app).post("/api/products/bulk-import/confirm")
             .set("Authorization", `Bearer ${staffToken(["products:create"])}`)

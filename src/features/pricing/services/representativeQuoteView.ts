@@ -18,6 +18,7 @@ export function representativeBreakdown<Production>(breakdown: Breakdown<Product
             rawMaterialId: line.rawMaterialId,
             displayName: line.displayName,
             percentage: line.percentage,
+            ...(line.poundsPerBox !== undefined ? { poundsPerBox: line.poundsPerBox } : {}),
             gramsPerUnit: line.gramsPerUnit,
             quantityUnit: line.quantityUnit,
             quantityPerUnit: line.quantityPerUnit,

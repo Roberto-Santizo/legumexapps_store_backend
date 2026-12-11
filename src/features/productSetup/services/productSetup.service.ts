@@ -7,6 +7,7 @@ import RawMaterialTransformation from "../../rawMaterialTransformation/models/Ra
 import UnprocessedRawMaterial from "../../rawMaterialTransformation/models/UnprocessedRawMaterial.model"
 import { buildRepackingLine, resolveFulfillment } from "../../pricing/services/fulfillmentCost"
 import { MIX_PERCENTAGE_TOLERANCE } from "../../pricing/services/quoteCostLines"
+import { displayPounds, hasPounds, recipePoundsCheck, recipeRowPercentage } from "../../../shared/utils/recipePounds.util"
 import type { FulfillmentRoute } from "../../product/constants/fulfillmentRoute.constant"
 import { PRODUCT_SETUP_STEPS } from "../constants/productSetupSteps.constant"
 import type { ProductSetupStep } from "../constants/productSetupSteps.constant"
@@ -24,13 +25,15 @@ import type { Transaction } from "sequelize"
 // No guarda nada propio salvo products.setupStatus al finalizar; cada paso reutiliza las tablas de siempre.
 
 export type StepStatus = "done" | "pending" | "optional" | "not_applicable"
-export interface SetupIssue { code: string; sku?: string; total?: number }
+export interface SetupIssue { code: string; sku?: string; total?: number; totalPounds?: number; boxPounds?: number }
 
 export interface SetupRawMaterial {
     id: number
     rawMaterialId: number
     code: string
     displayName: string
+    // Libras por caja (receta nueva) o null en filas anteriores; percentage = % del peso neto derivado con el SKU.
+    poundsPerBox: number | null
     percentage: number
     origin: "plant" | "imported"
     isActive: boolean
@@ -47,6 +50,7 @@ export interface SetupVariant {
     id: number
     skuCode: string
     presentation: { id: number; displayLabel: string; netWeightGrams: number } | null
+    bagsPerBox: number
     defaultFulfillmentRoute: FulfillmentRoute
     fulfillmentRoute: FulfillmentRoute
     fulfillmentSource: "sku" | "imported"
@@ -97,9 +101,19 @@ export function computeProductSetup(input: SetupInput): ProductSetup {
 
     const rawIssues: SetupIssue[] = []
     if (!input.isJuice) {
-        const total = active.reduce((sum, row) => sum.plus(row.percentage), new Decimal(0))
         if (!active.length) rawIssues.push({ code: "no_raw_materials" })
-        else if (total.minus(100).abs().gt(MIX_PERCENTAGE_TOLERANCE)) rawIssues.push({ code: "percentage_not_100", total: total.toNumber() })
+        else if (active.some(row => hasPounds(row))) {
+            // Receta por caja: la suma de libras debe dar el peso de la caja del SKU (unidades × peso neto).
+            if (!input.variants.length) rawIssues.push({ code: "presentation_first" })
+            for (const variant of input.variants) {
+                const check = recipePoundsCheck(active, variant.bagsPerBox, variant.presentation?.netWeightGrams)
+                if (!check.matches) rawIssues.push({ code: "pounds_not_box_weight", sku: variant.skuCode,
+                    totalPounds: displayPounds(check.totalPounds), boxPounds: check.boxPounds ? displayPounds(check.boxPounds) : 0 })
+            }
+        } else {
+            const total = active.reduce((sum, row) => sum.plus(row.percentage), new Decimal(0))
+            if (total.minus(100).abs().gt(MIX_PERCENTAGE_TOLERANCE)) rawIssues.push({ code: "percentage_not_100", total: total.toNumber() })
+        }
         if (supplyRoute === "direct" && hasImportedRawMaterial) rawIssues.push({ code: "imported_in_direct" })
     }
 
@@ -177,12 +191,15 @@ async function loadProduct(productId: number, transaction?: Transaction) {
 
 async function getSetup(productId: number, transaction?: Transaction): Promise<ProductSetup> {
     const product = await loadProduct(productId, transaction)
+    const sku = product.productVariants?.[0]
     const rawMaterials: SetupRawMaterial[] = (product.productRawMaterials ?? []).filter(row => row.usedRawMaterial).map(row => {
         const raw = row.usedRawMaterial
         const transformation = raw.transformation
+        const percentage = recipeRowPercentage(row, sku?.bagsPerBox, sku?.sizePresentation?.netWeightGrams)
         return {
             id: row.id as number, rawMaterialId: raw.id as number, code: raw.code, displayName: raw.displayName,
-            percentage: Number(row.percentage ?? 0), origin: raw.origin, isActive: Boolean(row.isActive && raw.isActive),
+            poundsPerBox: hasPounds(row) ? Number(row.poundsPerBox) : null,
+            percentage: percentage ? percentage.toDecimalPlaces(4).toNumber() : 0, origin: raw.origin, isActive: Boolean(row.isActive && raw.isActive),
             transformation: transformation ? { id: transformation.id as number, revision: transformation.revision,
                 sourceCode: transformation.unprocessedRawMaterial?.code ?? "", sourceName: transformation.unprocessedRawMaterial?.displayName ?? "" } : null,
         }
@@ -196,6 +213,7 @@ async function getSetup(productId: number, transaction?: Transaction): Promise<P
             id: variant.id as number, skuCode: variant.skuCode,
             presentation: variant.sizePresentation ? { id: variant.sizePresentation.id as number, displayLabel: variant.sizePresentation.displayLabel,
                 netWeightGrams: Number(variant.sizePresentation.netWeightGrams) } : null,
+            bagsPerBox: Number(variant.bagsPerBox),
             defaultFulfillmentRoute: variant.defaultFulfillmentRoute, fulfillmentRoute: fulfillment.route,
             fulfillmentSource: fulfillment.source === "imported" ? "imported" : "sku",
             packaging: { unit: variant.unitMaterials?.length ?? 0, intermediate: variant.intermediateMaterials?.length ?? 0,

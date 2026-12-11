@@ -36,7 +36,13 @@ import PackagingGroup from "../../packagingGroup/models/PackagingGroup.model"
 import UnitMaterial from "../models/ProductVariantUnitMaterial.model"
 import IntermediateMaterial from "../models/ProductVariantIntermediateMaterial.model"
 import PalletMaterial from "../models/ProductVariantPalletMaterial.model"
-import { INITIAL_PACKAGING_COLUMNS, INITIAL_PACKAGING_LEGACY_COLUMNS, INITIAL_PRODUCT_SHEET, INITIAL_PACKAGING_SHEET } from "../constants/initialPackagingImport.constant"
+import { FORMULA_COLUMNS, FORMULA_SHEET, PRODUCT_SHEET } from "../constants/productFormulaImport.constant"
+jest.mock("../../rawMaterial/models/RawMaterial.model", () => ({ __esModule: true, default: { findAll: jest.fn() } }))
+jest.mock("../../rawMaterialTransformation/models/UnprocessedRawMaterial.model", () => ({ __esModule: true, default: { findAll: jest.fn() } }))
+jest.mock("../models/ProductRawMaterial.model", () => ({ __esModule: true, default: { bulkCreate: jest.fn() } }))
+import RawMaterial from "../../rawMaterial/models/RawMaterial.model"
+import UnprocessedRawMaterial from "../../rawMaterialTransformation/models/UnprocessedRawMaterial.model"
+import ProductRawMaterial from "../models/ProductRawMaterial.model"
 import sequelize from "../../../database/connection"
 jest.mock("../models/ProductVariant.model", () => ({ __esModule: true, default: { findAll: jest.fn(), create: jest.fn() } }))
 jest.mock("../../presentation/models/Presentation.model", () => ({ __esModule: true, default: { findAll: jest.fn() } }))
@@ -84,7 +90,6 @@ const WALMART = { id: 20, name: "Walmart" }
 function baseRow(overrides: Partial<SheetRow> = {}): SheetRow {
     return {
         "SKU / Número de artículo": "JUGO-PINA",
-        "Grupo de producto": overrides["SKU / Número de artículo"] ?? "G-1",
         "Presentación": "Bolsa 500 g",
         "Cajas por palet": 40,
         "Unidades por caja": 12,
@@ -310,46 +315,31 @@ describe("productImportService.bulkImportProducts", () => {
         ])
     })
 
-    it("crea un producto una vez con dos SKUs del mismo grupo", async () => {
+    it("un producto = un SKU: cada fila crea su propio producto, aunque compartan nombre", async () => {
         const result = await productImportService.bulkImportProducts(await buildWorkbookBuffer([
-            baseRow(), baseRow({ "SKU / Número de artículo": "SECOND", "Grupo de producto": "G-1", "Presentación": "Bolsa 2 kg", "Unidades por empaque intermedio": 6 }),
+            baseRow(), baseRow({ "SKU / Número de artículo": "SECOND", "Presentación": "Bolsa 2 kg", "Unidades por empaque intermedio": 6 }),
         ]))
-        expect(result).toEqual({ products: 1, variants: 2 })
-        expect(mockProductCreate).toHaveBeenCalledTimes(1)
+        expect(result).toEqual({ products: 2, variants: 2 })
+        expect(mockProductCreate).toHaveBeenCalledTimes(2)
         expect(ProductVariant.create).toHaveBeenCalledTimes(2)
-        expect(ProductVariant.create).toHaveBeenLastCalledWith(expect.objectContaining({ productId: 100, skuCode: "SECOND", unitsPerIntermediatePackage: 6 }), expect.anything())
-        expect(mockProductCreate.mock.calls[0][0]).not.toHaveProperty("codigo")
+        expect(ProductVariant.create).toHaveBeenLastCalledWith(expect.objectContaining({ productId: 101, skuCode: "SECOND", unitsPerIntermediatePackage: 6 }), expect.anything())
+        expect(mockProductCreate.mock.calls.map(([data]) => data.urlSlug)).toEqual(["jugo-de-pina", "jugo-de-pina-2"])
     })
 
-    it.each([
-        ["Nombre del producto", "Otro nombre", "displayName"],
-        ["Nombre del producto (inglés)", "Different", "translations"],
-        ["Costo adicional por unidad", 1, "additionalCostPerUnit"],
-        ["Subcategoría", "Congelados", "subCategoryId"],
-        ["Cliente", "Costco", "clientId"],
-    ])("rechaza inconsistencia de %s dentro del grupo", async (column, value, field) => {
-        mockClientFindAll.mockResolvedValue([WALMART, { id: 21, name: "Costco" }])
-        await expectRowIssues(await buildWorkbookBuffer([
-            baseRow(), baseRow({ "SKU / Número de artículo": "SECOND", "Grupo de producto": "G-1", "Presentación": "Bolsa 2 kg", [column]: value, ...(column === "Subcategoría" ? { "Categoría": "Frutas" } : {}) }),
-        ]), [{ row: 3, field, key: "errors.bulk_import_product_group_inconsistent" }])
-        expect(ProductVariant.create).not.toHaveBeenCalled()
+    it("la columna Grupo de producto ya no existe: la plantilla no la trae y se ignora si llega", async () => {
+        expect(HEADERS).not.toContain("Grupo de producto")
+        const buffer = await buildWorkbookBuffer([{ ...baseRow(), "Grupo de producto": "G-1" }], ["Grupo de producto", ...HEADERS])
+        expect(await productImportService.bulkImportProducts(buffer)).toEqual({ products: 1, variants: 1 })
     })
 
-    it("Categoría debe repetirse consistentemente dentro del grupo", async () => {
-        await expectRowIssues(await buildWorkbookBuffer([baseRow(), baseRow({ "SKU / Número de artículo": "SECOND", "Grupo de producto": "G-1", "Presentación": "Bolsa 2 kg", "Categoría": "Vegetales", "Subcategoría": "Congelados" })]), [{ row: 3, field: "category", key: "errors.bulk_import_product_group_inconsistent" }])
-    })
-    it("rechaza grupo vacío y conteos inválidos sin escribir", async () => {
-        await expectRowIssues(await buildWorkbookBuffer([baseRow({ "Grupo de producto": " ", "Cajas por palet": 0 })]), [{ field: "productGroup" }, { field: "boxesPerPallet" }])
+    it("rechaza conteos inválidos sin escribir", async () => {
+        await expectRowIssues(await buildWorkbookBuffer([baseRow({ "Cajas por palet": 0 })]), [{ field: "boxesPerPallet" }])
     })
 
     it("rechaza presentación inexistente o ambigua", async () => {
         (Presentation.findAll as jest.Mock).mockResolvedValue([{ id: 30, displayLabel: "Duplicada" }, { id: 31, displayLabel: "Duplicada" }])
         await expectRowIssues(await buildWorkbookBuffer([baseRow({ "Presentación": "Duplicada" })]), [{ key: "errors.bulk_import_presentation_ambiguous" }])
         await expectRowIssues(await buildWorkbookBuffer([baseRow({ "Presentación": "Nada" })]), [{ key: "errors.bulk_import_presentation_not_found" }])
-    })
-
-    it("rechaza dos variantes de la misma presentación en un producto", async () => {
-        await expectRowIssues(await buildWorkbookBuffer([baseRow(), baseRow({ "SKU / Número de artículo": "SECOND", "Grupo de producto": "G-1" })]), [{ row: 3, key: "errors.product_variant_presentation_already_used" }])
     })
 
     it("propaga un fallo de escritura desde la única transacción", async () => {
@@ -375,7 +365,7 @@ describe("productImportService.bulkImportProducts", () => {
     })
 
     it("acepta un archivo sin las columnas opcionales (inglés, Orgánico, Costo adicional)", async () => {
-        const headers = ["Grupo de producto", "SKU / Número de artículo", "Presentación", "Cajas por palet", "Unidades por caja", "Categoría", "Subcategoría", "Cliente", "Nombre del producto"]
+        const headers = ["SKU / Número de artículo", "Presentación", "Cajas por palet", "Unidades por caja", "Categoría", "Subcategoría", "Cliente", "Nombre del producto"]
         const buffer = await buildWorkbookBuffer([baseRow()], headers)
 
         const result = await productImportService.bulkImportProducts(buffer)
@@ -416,7 +406,7 @@ describe("productImportService.buildProductImportTemplate", () => {
             await writeFile(path, download.body)
             const buffer = await readFile(path)
             const workbook = await loadWorkbookFromBuffer(buffer)
-            expect(workbook.worksheets.map(sheet => sheet.name)).toEqual([INITIAL_PRODUCT_SHEET, INITIAL_PACKAGING_SHEET, "INSTRUCCIONES", "CATALOGOS"])
+            expect(workbook.worksheets.map(sheet => sheet.name)).toEqual([PRODUCT_SHEET, FORMULA_SHEET, "INSTRUCCIONES", "CATALOGOS"])
             const original = productImportService.previewProductImport
             const received = jest.spyOn(productImportService, "previewProductImport").mockImplementation(async uploaded => {
                 expect(Buffer.isBuffer(uploaded)).toBe(true)
@@ -462,20 +452,17 @@ describe("productImportService.buildProductImportTemplate", () => {
 
         expect(headerRow.filter(Boolean)).toEqual(HEADERS.map(header => header.toUpperCase()))
         expect(headerRow.filter(Boolean)).not.toContain("ORGÁNICO")
-        expect(workbook.worksheets.map(sheet => sheet.name)).toEqual([INITIAL_PRODUCT_SHEET, INITIAL_PACKAGING_SHEET, "INSTRUCCIONES", "CATALOGOS"])
+        expect(workbook.worksheets.map(sheet => sheet.name)).toEqual([PRODUCT_SHEET, FORMULA_SHEET, "INSTRUCCIONES", "CATALOGOS"])
         expect(workbook.getWorksheet("CATALOGOS")!.state).toBe("hidden")
         const products = workbook.worksheets[0]
-        expect(products.getColumn("G").values[1]).toBe("CATEGORÍA")
-        expect(products.getCell("G2").dataValidation.formulae).toEqual(["ProductCategories"])
-        expect(products.getCell("H2").dataValidation.formulae?.[0]).toContain("VLOOKUP($G2")
+        expect(products.getColumn("F").values[1]).toBe("CATEGORÍA")
+        expect(products.getCell("F2").dataValidation.formulae).toEqual(["ProductCategories"])
+        expect(products.getCell("G2").dataValidation.formulae?.[0]).toContain("VLOOKUP($F2")
         expect(workbook.definedNames.getRanges("ProductSubCategories_1").ranges).toHaveLength(1)
         const materials = workbook.worksheets[1]
-        expect(materials.getRow(1).values).toEqual([undefined, ...Object.values(INITIAL_PACKAGING_COLUMNS).map(column => column.header)])
-        // El tipo sale del catálogo por CÓDIGO MP: la plantilla ya no lo pide.
-        expect(materials.getRow(1).values).not.toContain("TIPO DE MATERIAL")
-        expect(materials.getCell("C2").dataValidation.formulae).toEqual(["InitialPackagingGroups"])
-        expect(materials.getCell("D2").dataValidation.formulae).toEqual(['"SI,NO"'])
-        expect(materials.getCell("E2").dataValidation.formulae).toEqual(['"POR UNIDAD,POR CAJA,POR PALLET"'])
+        expect(materials.getRow(1).values).toEqual([undefined, "SKU", "CÓDIGO", "DESCRIPCIÓN", "CANTIDAD POR CAJA", "GRUPO DE OPCIONES", "PREDETERMINADO"])
+        expect(materials.getCell("E2").dataValidation.formulae).toEqual(["InitialPackagingGroups"])
+        expect(materials.getCell("F2").dataValidation.formulae).toEqual(['"SI,NO"'])
         expect(materials.views[0]).toMatchObject({ state: "frozen", ySplit: 1 })
         expect(materials.autoFilter).toBeDefined()
         expect(workbook.worksheets[2].getColumn(1).values).toContain("Opciones reales")
@@ -483,42 +470,51 @@ describe("productImportService.buildProductImportTemplate", () => {
 })
 
 
-const ALL_PACKAGING_COLUMNS = { ...INITIAL_PACKAGING_COLUMNS, ...INITIAL_PACKAGING_LEGACY_COLUMNS }
-type MaterialRow = Partial<Record<keyof typeof ALL_PACKAGING_COLUMNS, ExcelJS.CellValue>>
-// Con TIPO DE MATERIAL en alguna fila se escribe la columna de plantillas anteriores; si no, la plantilla actual.
-async function combinedExcel(materialRows: MaterialRow[], products = [baseRow({ "Unidades por empaque intermedio": 6, "Nombre del producto (inglés)": "Juice" })]) {
+type FormulaRow = Partial<Record<keyof typeof FORMULA_COLUMNS, ExcelJS.CellValue>>
+// PTC1240170: 6 bolsas de 3 lb (1360.77711 g) = caja de 18 lb, 10 cajas por palet.
+const formulaProduct = (overrides: Partial<SheetRow> = {}): SheetRow => baseRow({ "SKU / Número de artículo": "PTC1240170", "Presentación": "Bolsa 3 lb",
+    "Cajas por palet": 10, "Unidades por caja": 6, "Nombre del producto": "Mezcla tropical", ...overrides })
+async function formulaExcel(lines: FormulaRow[], products: SheetRow[] = [formulaProduct()]) {
     const workbook = new ExcelJS.Workbook()
-    const sheet = workbook.addWorksheet(INITIAL_PRODUCT_SHEET)
+    const sheet = workbook.addWorksheet(PRODUCT_SHEET)
     sheet.addRow(HEADERS)
     products.forEach(row => sheet.addRow(HEADERS.map(header => row[header])))
-    const materials = workbook.addWorksheet(INITIAL_PACKAGING_SHEET)
-    const legacy = materialRows.some(row => row.materialType != null)
-    const keys = Object.keys(legacy ? ALL_PACKAGING_COLUMNS : INITIAL_PACKAGING_COLUMNS) as (keyof typeof ALL_PACKAGING_COLUMNS)[]
-    materials.addRow(keys.map(key => ALL_PACKAGING_COLUMNS[key].header))
-    materialRows.forEach(row => materials.addRow(keys.map(key => row[key] ?? null)))
+    const formula = workbook.addWorksheet(FORMULA_SHEET)
+    const keys = Object.keys(FORMULA_COLUMNS) as (keyof typeof FORMULA_COLUMNS)[]
+    formula.addRow(keys.map(key => FORMULA_COLUMNS[key].header))
+    lines.forEach(row => formula.addRow(keys.map(key => row[key] ?? null)))
     return await workbook.xlsx.writeBuffer() as unknown as Buffer
 }
-const material = (materialType = "CAJA", overrides: MaterialRow = {}): MaterialRow => ({ skuCode: "JUGO-PINA", packagingCode: "MP-B", materialType, ...overrides })
-describe("carga inicial conjunta", () => {
+const line = (code: string, quantity: ExcelJS.CellValue, overrides: FormulaRow = {}): FormulaRow => ({ skuCode: "PTC1240170", code, quantity, ...overrides })
+const realFormula = () => [line("PCI-MAN", 1.44, { description: "MANGO CHUNKS" }), line("PCS-PIN", 16.56), line("ME-BAG", 6), line("ME-BOX", 1), line("ME-LBL", 2), line("ME-TAR", 1)]
+
+describe("hoja Fórmula: la fórmula del sistema de Legumex por caja", () => {
     let packagings: Record<string, unknown>[]
+    let rawMaterials: Record<string, unknown>[]
     let groups: Record<string, unknown>[]
     const transaction = { LOCK: { UPDATE: "UPDATE" }, staged: [] as unknown[], commit: jest.fn(), rollback: jest.fn() }
     beforeEach(() => {
         jest.resetAllMocks()
         transaction.staged = []
         packagings = [
-            { id: 1, code: "MP-B", displayName: "Nombre arbitrario", packagingRole: "pallet", isActive: true, unitCost: 2 },
-            { id: 2, code: "MP-B2", displayName: "Alternativa", packagingRole: "pallet", isActive: true, unitCost: 3 },
-            { id: 3, code: "MP-U", displayName: "Bolsa", packagingRole: "unit", isActive: true, unitCost: 1 },
-            { id: 4, code: "MP-U2", displayName: "Otra bolsa", packagingRole: "unit", isActive: true, unitCost: 2 },
-            { id: 5, code: "MP-I", displayName: "Intermedio", packagingRole: "intermediate", isActive: true, unitCost: 1 },
-        ].map(packaging => ({ ...packaging, classification: "specific" }))
-        groups = [{ id: 10, nameKey: "opciones", displayName: "Opciones", isActive: true }]
+            { id: 1, code: "ME-BAG", displayName: "Bolsa 3 lb", packagingRole: "unit", materialType: "INDIVIDUAL", unitCost: 0.1 },
+            { id: 2, code: "ME-BAG2", displayName: "Bolsa alterna", packagingRole: "unit", materialType: "INDIVIDUAL", unitCost: 0.2 },
+            { id: 3, code: "ME-BOX", displayName: "Caja 6 x 3 lb", packagingRole: "pallet", materialType: "CAJA", defaultQuantityBasis: "per_box", defaultQuantityValue: 1, unitCost: 1 },
+            { id: 4, code: "ME-LBL", displayName: "Etiqueta", packagingRole: "pallet", materialType: "OTRO", defaultQuantityBasis: "per_box", defaultQuantityValue: 2, unitCost: 0.01 },
+            { id: 5, code: "ME-TAR", displayName: "Tarima", packagingRole: "pallet", materialType: "TARIMA", unitCost: 5 },
+        ].map(packaging => ({ ...packaging, classification: "specific", isActive: true }))
+        rawMaterials = [
+            { id: 50, code: "PCS-PIN", displayName: "PIÑA CHUNKS", isActive: true },
+            { id: 51, code: "PCI-MAN", displayName: "MANGO CHUNKS", isActive: true },
+        ]
+        groups = [{ id: 10, nameKey: "bolsas", displayName: "Bolsas", isActive: true }]
         ;(Packaging.findAll as jest.Mock).mockImplementation(async () => packagings)
+        ;(RawMaterial.findAll as jest.Mock).mockImplementation(async () => rawMaterials)
+        ;(UnprocessedRawMaterial.findAll as jest.Mock).mockResolvedValue([{ id: 7, code: "MP10101" }])
         ;(PackagingGroup.findAll as jest.Mock).mockImplementation(async () => groups)
         ;(Product.findAll as jest.Mock).mockResolvedValue([])
         ;(ProductVariant.findAll as jest.Mock).mockResolvedValue([])
-        ;(Presentation.findAll as jest.Mock).mockResolvedValue([{ id: 30, displayLabel: "Bolsa 500 g" }, { id: 31, displayLabel: "Bolsa 2 kg" }])
+        ;(Presentation.findAll as jest.Mock).mockResolvedValue([{ id: 30, displayLabel: "Bolsa 3 lb", netWeightGrams: "1360.77711" }, { id: 31, displayLabel: "Bolsa 500 g", netWeightGrams: "500" }])
         ;(SubCategory.findAll as jest.Mock).mockResolvedValue([JUGOS])
         ;(Category.findAll as jest.Mock).mockResolvedValue([FRUTAS])
         ;(Client.findAll as jest.Mock).mockResolvedValue([WALMART])
@@ -530,6 +526,11 @@ describe("carga inicial conjunta", () => {
                 return { ...data, id: id++ }
             })
         }
+        ;(ProductRawMaterial.bulkCreate as jest.Mock).mockImplementation(async (rows, options) => {
+            expect(options.transaction).toBe(transaction)
+            transaction.staged.push(...rows)
+            return rows
+        })
         mockTransaction.mockImplementation(async (options, callback) => {
             const run = typeof options === "function" ? options : callback
             try { const result = await run(transaction); transaction.commit(); return result }
@@ -538,49 +539,170 @@ describe("carga inicial conjunta", () => {
     })
     const noWrites = () => {
         for (const model of [Product, ProductTranslation, ProductVariant, UnitMaterial, IntermediateMaterial, PalletMaterial]) expect(model.create).not.toHaveBeenCalled()
+        expect(ProductRawMaterial.bulkCreate).not.toHaveBeenCalled()
     }
+    async function formulaIssue(lines: FormulaRow[], key: string, params?: Record<string, unknown>, products?: SheetRow[]) {
+        const buffer = await formulaExcel(lines, products)
+        const preview = await productImportService.previewProductImport(buffer)
+        expect(preview.issues).toEqual(expect.arrayContaining([expect.objectContaining({ sheet: FORMULA_SHEET, key, ...(params ? { params: expect.objectContaining(params) } : {}) })]))
+        await expect(productImportService.bulkImportProducts(buffer)).rejects.toBeInstanceOf(BulkImportError)
+        noWrites()
+    }
+
+    it("carga una fórmula real: receta en libras por caja, bolsa por unidad, caja, etiqueta y omite la tarima del kit", async () => {
+        const buffer = await formulaExcel(realFormula())
+        const preview = await productImportService.previewProductImport(buffer)
+        expect(preview.issues).toEqual([])
+        expect(preview.summary).toEqual({ products: 1, variants: 1, recipes: 2, unit: 1, intermediate: 0, pallet: 2, errors: 0, warnings: 1 })
+        expect(preview.recipes).toEqual([
+            expect.objectContaining({ row: 2, code: "PCI-MAN", poundsPerBox: 1.44, percentage: 8 }),
+            expect.objectContaining({ row: 3, code: "PCS-PIN", poundsPerBox: 16.56, percentage: 92 }),
+        ])
+        expect(preview.materials.map(row => [row.packagingCode, row.quantityBasis, row.quantity, row.quantityPerPallet])).toEqual([
+            ["ME-BAG", "per_unit", 1, null], ["ME-BOX", "per_box", 1, 10], ["ME-LBL", "per_box", 2, 20],
+        ])
+        expect(preview.warnings).toEqual([expect.objectContaining({ sheet: FORMULA_SHEET, row: 7, key: "errors.product_formula_import.pallet_kit_skipped" })])
+        noWrites()
+
+        await productImportService.confirmProductImport(buffer, preview.previewHash)
+        expect(Product.create).toHaveBeenCalledTimes(1)
+        expect(ProductRawMaterial.bulkCreate).toHaveBeenCalledWith([
+            { productId: 100, rawMaterialId: 51, poundsPerBox: 1.44, percentage: null, displayOrder: 0, isActive: true },
+            { productId: 100, rawMaterialId: 50, poundsPerBox: 16.56, percentage: null, displayOrder: 1, isActive: true },
+        ], { transaction })
+        expect(UnitMaterial.create).toHaveBeenCalledWith(expect.objectContaining({ packagingId: 1, quantityPerUnit: 1 }), { transaction })
+        expect(PalletMaterial.create).toHaveBeenCalledWith(expect.objectContaining({ packagingId: 4, quantityBasis: "per_box", quantityValue: 2 }), { transaction })
+        expect(PalletMaterial.create).toHaveBeenCalledTimes(2)
+        expect(transaction.commit).toHaveBeenCalledTimes(1)
+    })
+
+    it("acepta materias primas orgánicas y no orgánicas mezcladas y el código sin importar mayúsculas", async () => {
+        const preview = await productImportService.previewProductImport(await formulaExcel([line("pci-man", 9), line("PCS-PIN", 9), line("me-bag", 6)]))
+        expect(preview.issues).toEqual([])
+        expect(preview.recipes.map(row => row.percentage)).toEqual([50, 50])
+    })
+
+    it("bolsas alternativas con grupo de opciones y un solo predeterminado", async () => {
+        const preview = await productImportService.previewProductImport(await formulaExcel([line("PCS-PIN", 18),
+            line("ME-BAG", 6, { group: "Bolsas", isDefault: "SI" }), line("ME-BAG2", 6, { group: "Bolsas", isDefault: "NO" })]))
+        expect(preview.issues).toEqual([])
+        expect(preview.materials.map(row => [row.group, row.isDefault])).toEqual([["Bolsas", true], ["Bolsas", false]])
+    })
+
+    it("la receta debe sumar el peso de la caja y el error lo dice en libras", async () => {
+        await formulaIssue([line("PCI-MAN", 1.5), line("PCS-PIN", 16)], "errors.product_formula_import.pounds_not_box_weight", { sku: "PTC1240170", totalPounds: 17.5, boxPounds: 18 })
+    })
+
+    it("una fórmula sin materia prima se rechaza", async () => {
+        await formulaIssue([line("ME-BAG", 6)], "errors.product_formula_import.no_raw_materials")
+    })
+
+    it.each([
+        [[line("CF-ENERGIA", 503), line("PCS-PIN", 18)], "unknown_code"],
+        [[line("MP10101", 40)], "source_code"],
+        [[line("PCS-PIN", 18), line("ME-BAG", 4)], "unit_quantity"],
+        [[line("PCS-PIN", 18), line("ME-BOX", 2)], "box_quantity"],
+        [[line("PCS-PIN", 18, { group: "Bolsas", isDefault: "SI" })], "raw_material_group"],
+        [[line("PCS-PIN", 18, { skuCode: "OTRO-SKU" })], "unknown_sku"],
+        [[line("PCS-PIN", 9), line("pcs-pin", 9)], "duplicate_code"],
+        [[line("PCS-PIN", 0)], "quantity_positive"],
+        [[line("PCS-PIN", null)], "quantity_required"],
+        [[line("PCS-PIN", 18, { isDefault: "TAL VEZ" })], "boolean"],
+    ])("rechaza la línea inválida %# antes de crear productos", async (lines, key) => {
+        await formulaIssue(lines, `errors.product_formula_import.${key}`)
+    })
+
+    it("rechaza una materia prima inactiva", async () => {
+        rawMaterials[0].isActive = false
+        await formulaIssue([line("PCS-PIN", 18)], "errors.product_formula_import.inactive_raw_material")
+    })
+
+    it("un empaque mal configurado sigue las reglas de la carga de empaques (fila de la hoja Fórmula)", async () => {
+        packagings[0].classification = "generic"
+        await formulaIssue([line("PCS-PIN", 18), line("ME-BAG", 6)], "errors.packaging_association_import.specific_packaging_required")
+    })
+
+    it("etiqueta con otra cantidad que el catálogo: manda la fórmula y se avisa", async () => {
+        const buffer = await formulaExcel([line("PCS-PIN", 18), line("ME-LBL", 3)])
+        const preview = await productImportService.previewProductImport(buffer)
+        expect(preview.issues).toEqual([])
+        expect(preview.materials[0]).toMatchObject({ quantityBasis: "per_box", quantity: 3 })
+        expect(preview.warnings).toEqual([expect.objectContaining({ key: "errors.product_formula_import.catalog_difference", params: expect.objectContaining({ code: "ME-LBL", catalog: 2 }) })])
+    })
+
+    it("un SKU sin fórmula se crea igual y queda avisado", async () => {
+        const preview = await productImportService.previewProductImport(await formulaExcel([line("PCS-PIN", 18)],
+            [formulaProduct(), formulaProduct({ "SKU / Número de artículo": "PTC-SIN", "Presentación": "Bolsa 500 g" })]))
+        expect(preview.issues).toEqual([])
+        expect(preview.warnings).toEqual([expect.objectContaining({ sheet: PRODUCT_SHEET, row: 3, key: "errors.product_formula_import.formula_missing" })])
+    })
+
+    it("un SKU con error en Productos no repite errores en su fórmula", async () => {
+        const preview = await productImportService.previewProductImport(await formulaExcel([line("PCS-PIN", 18)], [formulaProduct({ "Cliente": "Faltante" })]))
+        expect(preview.issues).toEqual([expect.objectContaining({ sheet: PRODUCT_SHEET, key: "errors.bulk_import_client_not_found" })])
+    })
+
+    it("la hoja Fórmula exige SKU, Código y Cantidad por caja", async () => {
+        const workbook = await loadWorkbookFromBuffer(await formulaExcel([]))
+        workbook.getWorksheet(FORMULA_SHEET)!.getCell("D1").value = "Otra"
+        await expect(productImportService.previewProductImport(await writeWorkbookToBuffer(workbook)))
+            .rejects.toMatchObject({ key: "errors.bulk_import_missing_columns", params: { columns: "Cantidad por caja" } })
+    })
+
+    it("propaga un fallo tardío y revierte productos, receta y empaques", async () => {
+        (PalletMaterial.create as jest.Mock).mockRejectedValueOnce(new Error("fallo de material"))
+        const buffer = await formulaExcel(realFormula())
+        const preview = await productImportService.previewProductImport(buffer)
+        await expect(productImportService.confirmProductImport(buffer, preview.previewHash)).rejects.toThrow("fallo de material")
+        expect(transaction.rollback).toHaveBeenCalledTimes(1)
+        expect(transaction.staged).toEqual([])
+    })
+
+    it("exige nueva vista previa si cambia el catálogo", async () => {
+        const buffer = await formulaExcel(realFormula())
+        const preview = await productImportService.previewProductImport(buffer)
+        packagings[0].unitCost = 100
+        await expect(productImportService.confirmProductImport(buffer, preview.previewHash)).rejects.toMatchObject({ statusCode: 409 })
+        noWrites()
+    })
+
     // Real template generation plus HTTP upload and XLSX parsing exceed the default timeout under coverage.
-    it.each([false, true])("fills the real template and previews products/materials over HTTP (fallback=%s)", async fallback => {
+    it.each([false, true])("llena la plantilla real y la previsualiza por HTTP (fallback=%s)", async fallback => {
         const workbook = await loadWorkbookFromBuffer(await productImportService.buildProductImportTemplate())
-        expect(workbook.worksheets.map(sheet => sheet.name)).toEqual([INITIAL_PRODUCT_SHEET, INITIAL_PACKAGING_SHEET, "INSTRUCCIONES", "CATALOGOS"])
-        const products = workbook.getWorksheet(INITIAL_PRODUCT_SHEET)!
-        products.getRow(2).values = Object.keys(PRODUCT_IMPORT_COLUMNS).map(key => {
-            const header = PRODUCT_IMPORT_COLUMNS[key as keyof typeof PRODUCT_IMPORT_COLUMNS].header
-            return baseRow()[header] ?? null
-        })
-        // Sin columna de tipo: la caja toma su consumo del catálogo.
-        Object.assign(packagings[0], { materialType: "CAJA", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 })
-        const materials = workbook.getWorksheet(INITIAL_PACKAGING_SHEET)!
-        materials.getRow(2).values = Object.keys(INITIAL_PACKAGING_COLUMNS).map(key => material()[key as keyof typeof INITIAL_PACKAGING_COLUMNS] ?? null)
+        const products = workbook.getWorksheet(PRODUCT_SHEET)!
+        products.getRow(2).values = Object.values(PRODUCT_IMPORT_COLUMNS).map(column => formulaProduct()[column.header] ?? null)
+        const formula = workbook.getWorksheet(FORMULA_SHEET)!
+        realFormula().forEach((row, index) => { formula.getRow(index + 2).values = (Object.keys(FORMULA_COLUMNS) as (keyof typeof FORMULA_COLUMNS)[]).map(key => row[key] ?? null) })
         const saved = await writeWorkbookToBuffer(workbook)
         const buffer = fallback ? await prefixSpreadsheetNamespaces(saved) : saved
-        // The preview endpoint parses the uploaded workbook, including the fallback path.
         const app = buildTestApp("/api/products", productRouter)
         const token = jwt.sign({ sub: 1, type: "staff", permissions: ["products:create"] }, "test-secret")
         const response = await request(app).post("/api/products/bulk-import/preview")
             .set("Authorization", `Bearer ${token}`)
             .attach("file", buffer, { filename: "filled.xlsx", contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })
         expect(response.status).toBe(200)
-        expect(response.body.data.summary).toMatchObject({ products: 1, variants: 1, pallet: 1, errors: 0 })
-        expect(response.body.data.materials[0]).toMatchObject({ quantity: 1, quantityBasis: "per_box" })
+        expect(response.body.data.summary).toMatchObject({ products: 1, variants: 1, recipes: 2, pallet: 2, errors: 0 })
+        expect(response.body.data.warnings).toHaveLength(1)
         noWrites()
     }, 15_000)
-    it("fallback keeps product and packaging formulas visible to business validation", async () => {
-        const workbook = await loadWorkbookFromBuffer(await combinedExcel([material()]))
-        workbook.getWorksheet(INITIAL_PRODUCT_SHEET)!.getCell("D2").value = { formula: "1+1", result: 2 }
-        workbook.getWorksheet(INITIAL_PACKAGING_SHEET)!.getCell("G2").value = { formula: "1+1", result: 2 }
+
+    it("fallback mantiene visibles las fórmulas de Excel en ambas hojas", async () => {
+        const workbook = await loadWorkbookFromBuffer(await formulaExcel([line("PCS-PIN", 18)]))
+        workbook.getWorksheet(PRODUCT_SHEET)!.getCell("C2").value = { formula: "5+5", result: 10 }
+        workbook.getWorksheet(FORMULA_SHEET)!.getCell("D2").value = { formula: "9+9", result: 18 }
         const preview = await productImportService.previewProductImport(await prefixSpreadsheetNamespaces(await writeWorkbookToBuffer(workbook)))
         expect(preview.issues).toEqual(expect.arrayContaining([
-            expect.objectContaining({ sheet: INITIAL_PRODUCT_SHEET, key: "errors.packaging_association_import.formula" }),
-            expect.objectContaining({ sheet: INITIAL_PACKAGING_SHEET, key: "errors.packaging_association_import.formula" }),
+            expect.objectContaining({ sheet: PRODUCT_SHEET, key: "errors.packaging_association_import.formula" }),
         ]))
         noWrites()
     })
-    it("fallback reaches header validation instead of reporting an unreadable Excel", async () => {
+
+    it("fallback llega a la validación de encabezados en lugar de 'Excel ilegible'", async () => {
         const buffer = await prefixSpreadsheetNamespaces(await buildWorkbookBuffer([{ SKU: "BAD" }], ["SKU"]))
         await expect(productImportService.previewProductImport(buffer)).rejects.toMatchObject({ statusCode: 422, key: "errors.bulk_import_missing_columns" })
         noWrites()
     })
+
     it("the independent openpyxl fixture reaches business header validation over HTTP", async () => {
         const buffer = await readFile(join(__dirname, "../../../shared/test-utils/fixtures/openpyxl-namespaced.xlsx"))
         const app = buildTestApp("/api/products", productRouter)
@@ -593,6 +715,7 @@ describe("carga inicial conjunta", () => {
         expect(response.body.message).not.toMatch(/could not be read/i)
         noWrites()
     })
+
     it("the synthetic regression file reaches preview data/catalog validation over HTTP", async () => {
         const buffer = await readFile(join(__dirname, "../../../shared/test-utils/fixtures/synthetic-product-packaging.xlsx"))
         const app = buildTestApp("/api/products", productRouter)
@@ -602,240 +725,22 @@ describe("carga inicial conjunta", () => {
             .attach("file", buffer, { filename: "synthetic-product-packaging.xlsx", contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })
         expect(response.status).toBe(200)
         expect(response.body.data.summary.errors).toBeGreaterThan(0)
-        expect(response.body.data.issues.length).toBeGreaterThan(0)
-        expect(response.body.data.issues.every((issue: { sheet: string }) => [INITIAL_PRODUCT_SHEET, INITIAL_PACKAGING_SHEET].includes(issue.sheet))).toBe(true)
+        expect(response.body.data.issues.every((issue: { sheet: string }) => [PRODUCT_SHEET, FORMULA_SHEET].includes(issue.sheet))).toBe(true)
         expect(JSON.stringify(response.body)).not.toMatch(/could not be read|TypeError|XLSX.load/)
         noWrites()
     })
-    it("fallback preserves legacy first-sheet handling when the functional sheet name is absent", async () => {
+
+    it("fallback conserva la primera hoja cuando no se llama Productos", async () => {
+        (Presentation.findAll as jest.Mock).mockResolvedValue([{ id: 30, displayLabel: "Bolsa 500 g", netWeightGrams: "500" }])
         const preview = await productImportService.previewProductImport(await prefixSpreadsheetNamespaces(await buildWorkbookBuffer([baseRow()])))
         expect(preview.summary).toMatchObject({ products: 1, variants: 1, errors: 0 })
         noWrites()
     })
-    it("fallback preserves existing row limits", async () => {
-        const workbook = await loadWorkbookFromBuffer(await combinedExcel([material()]))
-        workbook.getWorksheet(INITIAL_PRODUCT_SHEET)!.getCell("A5002").value = "TOO MANY"
+
+    it("fallback conserva el límite de filas", async () => {
+        const workbook = await loadWorkbookFromBuffer(await formulaExcel([line("PCS-PIN", 18)]))
+        workbook.getWorksheet(PRODUCT_SHEET)!.getCell("A5002").value = "TOO MANY"
         await expect(productImportService.previewProductImport(await prefixSpreadsheetNamespaces(await writeWorkbookToBuffer(workbook)))).rejects.toMatchObject({ key: "errors.bulk_import_too_many_rows" })
         noWrites()
-    })
-    async function issue(rows: MaterialRow[], key: string, products?: SheetRow[]) {
-        const buffer = await combinedExcel(rows, products)
-        const preview = await productImportService.previewProductImport(buffer)
-        expect(preview.issues).toEqual(expect.arrayContaining([expect.objectContaining({ sheet: INITIAL_PACKAGING_SHEET, key: `errors.packaging_association_import.${key}` })]))
-        await expect(productImportService.bulkImportProducts(buffer)).rejects.toBeInstanceOf(BulkImportError)
-        noWrites()
-        expect(mockTransaction).not.toHaveBeenCalled()
-    }
-    it.each([
-        ["INDIVIDUAL", "MP-U", "per_unit", 1], ["CAJA", "MP-B", "per_box", 1],
-        ["ESQUINERO", "MP-B", "per_pallet", 4], ["TARIMA", "MP-B", "per_pallet", 1],
-        ["STRETCH", "MP-B", "per_pallet", 93.3], ["INTERMEDIO", "MP-I", null, null],
-    ])("aplica %s explícitamente y permite defaults de catálogo vacíos", async (type, code, basis, quantity) => {
-        const buffer = await combinedExcel([material(type, { packagingCode: code })])
-        const preview = await productImportService.previewProductImport(buffer)
-        expect(preview.summary).toMatchObject({ products: 1, variants: 1, errors: 0 })
-        expect(preview.materials[0]).toMatchObject({ materialType: type, quantityBasis: basis, quantity })
-        if (type === "CAJA") expect(preview.materials[0].quantityPerPallet).toBe(40)
-        noWrites()
-        await productImportService.confirmProductImport(buffer, preview.previewHash)
-        const association = type === "INDIVIDUAL" ? UnitMaterial : type === "INTERMEDIO" ? IntermediateMaterial : PalletMaterial
-        expect(association.create).toHaveBeenCalledWith(expect.objectContaining({ productVariantId: 102 }), { transaction })
-        expect(transaction.commit).toHaveBeenCalledTimes(1)
-    })
-    it("imports multiple individual labels and box labels independently in the initial workbook", async () => {
-        const buffer = await combinedExcel([
-            material("INDIVIDUAL", { packagingCode: "MP-U", basis: "POR UNIDAD", quantity: 2 }),
-            material("OTRO PALETIZACIÓN", { packagingCode: "MP-B", basis: "POR CAJA", quantity: 3 }),
-        ])
-        const preview = await productImportService.previewProductImport(buffer)
-        expect(preview.summary.errors).toBe(0)
-        expect(preview.materials.map(row => [row.quantityBasis, row.quantity])).toEqual([["per_unit", 2], ["per_box", 3]])
-        await productImportService.confirmProductImport(buffer, preview.previewHash)
-        expect(UnitMaterial.create).toHaveBeenCalledWith(expect.objectContaining({ quantityPerUnit: 2 }), { transaction })
-        expect(PalletMaterial.create).toHaveBeenCalledWith(expect.objectContaining({ quantityBasis: "per_box", quantityValue: 3 }), { transaction })
-    })
-    it("crea todas las asociaciones y dos variantes en la misma transacción", async () => {
-        const buffer = await combinedExcel([
-            material("INDIVIDUAL", { packagingCode: "MP-U" }), material("INTERMEDIO", { packagingCode: "MP-I" }),
-            material(), material("ESQUINERO", { packagingCode: "MP-B2", skuCode: "SECOND" }),
-        ], [baseRow({ "Unidades por empaque intermedio": 6 }), baseRow({ "SKU / Número de artículo": "SECOND", "Grupo de producto": "G-1", "Presentación": "Bolsa 2 kg" })])
-        const preview = await productImportService.previewProductImport(buffer)
-        expect(preview.summary).toEqual({ products: 1, variants: 2, unit: 1, intermediate: 1, pallet: 2, errors: 0, warnings: 0 })
-        await productImportService.confirmProductImport(buffer, preview.previewHash)
-        expect(Product.create).toHaveBeenCalledTimes(1)
-        expect(ProductVariant.create).toHaveBeenCalledTimes(2)
-        expect(PalletMaterial.create).toHaveBeenLastCalledWith(expect.objectContaining({ productVariantId: 102, quantityBasis: "per_pallet", quantityValue: 4 }), { transaction })
-        expect(mockTransaction).toHaveBeenCalledTimes(1)
-    })
-    it.each([
-        [material("CAJA", { skuCode: "EXISTING" }), "unknown_sku"],
-        [material("CAJA", { packagingCode: "MISSING" }), "unknown_packaging"],
-        [material("CAJA", { packagingCode: "MP-U" }), "type_role"],
-        [material("NOMBRE NO ES TIPO"), "unknown_type"],
-        [material("CAJA", { group: "Faltante", isDefault: "SI" }), "unknown_group"],
-        [material("CAJA", { group: "Opciones" }), "default_required"],
-        [material("CAJA", { group: "Opciones", isDefault: "NO" }), "defaults"],
-        [material("CAJA", { group: "Opciones", isDefault: "TRUE" }), "boolean"],
-        [material("CAJA", { isDefault: "SI" }), "fixed_default"],
-        [material("CAJA", { quantity: 5 }), "type_rule"],
-        [material("ESQUINERO", { quantity: 3 }), "type_rule"],
-        [material("CAJA", { basis: "POR PALLET" }), "type_rule"],
-        [material("CAJA", { basis: "per_box" }), "friendly_basis"],
-        [material("OTRO PALETIZACIÓN"), "other_rule_required"],
-        [material("OTRO PALETIZACIÓN", { basis: "POR PALLET", quantity: 0 }), "number"],
-        [material("OTRO PALETIZACIÓN", { basis: "POR PALLET", quantity: 1.234 }), "pallet_quantity"],
-        [material("INTERMEDIO", { packagingCode: "MP-I", quantity: 1 }), "type_rule"],
-    ])("rechaza fila inválida %# antes de crear productos", async (row, key) => { await issue([row], key) })
-    it("rechaza Packaging inactivo", async () => { packagings[0].isActive = false; await issue([material()], "inactive_packaging") })
-    it("rechaza grupo inactivo", async () => { groups[0].isActive = false; await issue([material("CAJA", { group: "Opciones", isDefault: "SI" })], "inactive_group") })
-    it("INTERMEDIO requiere la configuración existente de variante", async () => { await issue([material("INTERMEDIO", { packagingCode: "MP-I" })], "intermediate_configuration", [baseRow()]) })
-    it("rechaza duplicado SKU + MP sin importar mayúsculas", async () => { await issue([material(), material("CAJA", { skuCode: "jugo-pina", packagingCode: "mp-b" })], "duplicate") })
-    it("rechaza múltiples predeterminados", async () => { await issue([material("CAJA", { group: "Opciones", isDefault: "SI" }), material("CAJA", { group: "Opciones", isDefault: "SI", packagingCode: "MP-B2" })], "defaults") })
-    it.each(["CAJA", "INDIVIDUAL"])("admite alternativas de %s con un solo predeterminado", async type => {
-        const codes = type === "CAJA" ? ["MP-B", "MP-B2"] : ["MP-U", "MP-U2"]
-        const buffer = await combinedExcel(codes.map((code, index) => material(type, { packagingCode: code, group: "Opciones", isDefault: index === 0 ? "SI" : "NO" })))
-        const preview = await productImportService.previewProductImport(buffer)
-        expect(preview.issues).toEqual([])
-        await productImportService.confirmProductImport(buffer, preview.previewHash)
-        const association = type === "CAJA" ? PalletMaterial : UnitMaterial
-        expect(association.create).toHaveBeenCalledTimes(2)
-        expect((association.create as jest.Mock).mock.calls.map(([data]) => data.optionGroupId)).toEqual([10, 10])
-    })
-    it("rechaza cantidades inconsistentes en el mismo grupo", async () => { await issue([material("CAJA", { group: "Opciones", isDefault: "SI" }), material("ESQUINERO", { packagingCode: "MP-B2", group: "Opciones", isDefault: "NO" })], "group_quantity") })
-    it("rechaza un mismo grupo entre niveles distintos", async () => { await issue([material("CAJA", { group: "Opciones", isDefault: "SI" }), material("INDIVIDUAL", { packagingCode: "MP-U", group: "Opciones", isDefault: "NO" })], "group_role") })
-    it("rechaza defaults contradictorios sin modificar Packaging", async () => {
-        Object.assign(packagings[0], { defaultQuantityBasis: "per_pallet", defaultQuantityValue: 4 })
-        await issue([material()], "catalog_conflict")
-    })
-    it("acepta defaults coherentes y OTRO con regla explícita", async () => {
-        Object.assign(packagings[0], { defaultQuantityBasis: "per_box", defaultQuantityValue: 1 })
-        const preview = await productImportService.previewProductImport(await combinedExcel([material(), material("OTRO PALETIZACIÓN", { packagingCode: "MP-B2", basis: "POR PALLET", quantity: 2.5 })]))
-        expect(preview.issues).toEqual([])
-        expect(preview.materials[1]).toMatchObject({ quantityBasis: "per_pallet", quantity: 2.5 })
-    })
-    it.each([
-        ["POR CAJA", "per_box", 2, 80], ["POR PALLET", "per_pallet", 2.5, 2.5],
-    ])("allows explicit OTHER consumption %s without changing catalog defaults", async (basis, quantityBasis, quantity, quantityPerPallet) => {
-        Object.assign(packagings[0], { materialType: "OTRO", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 })
-        const catalogBefore = JSON.stringify(packagings)
-        const buffer = await combinedExcel([material("OTRO PALETIZACIÓN", { basis, quantity })])
-        const preview = await productImportService.previewProductImport(buffer)
-        expect(preview.issues).toEqual([])
-        expect(preview.materials[0]).toMatchObject({ quantityBasis, quantity, quantityPerPallet, unitCost: 2 })
-        await productImportService.confirmProductImport(buffer, preview.previewHash)
-        expect(PalletMaterial.create).toHaveBeenCalledWith(expect.objectContaining({ quantityBasis, quantityValue: quantity }), { transaction })
-        expect(JSON.stringify(packagings)).toBe(catalogBefore)
-    })
-    it.each([
-        ["INDIVIDUAL", "MP-U"], ["INTERMEDIO", "MP-I"], ["OTRO PALETIZACIÓN", "MP-B"],
-    ])("rejects generic material %s in initial import before creating products", async (materialType, packagingCode) => {
-        const packaging = packagings.find(row => row.code === packagingCode)!
-        Object.assign(packaging, { classification: "generic", materialType: materialType === "OTRO PALETIZACIÓN" ? "OTRO" : materialType })
-        const row = material(materialType, { packagingCode, ...(materialType === "OTRO PALETIZACIÓN" ? { basis: "POR CAJA", quantity: 2 } : {}) })
-        const buffer = await combinedExcel([row], [baseRow({ "Unidades por empaque intermedio": 6 })])
-        const preview = await productImportService.previewProductImport(buffer)
-        expect(preview.issues).toEqual(expect.arrayContaining([
-            expect.objectContaining({ row: 2, sheet: INITIAL_PACKAGING_SHEET, field: "packagingCode", key: "errors.packaging_association_import.specific_packaging_required" }),
-        ]))
-        await expect(productImportService.confirmProductImport(buffer, preview.previewHash)).rejects.toBeInstanceOf(BulkImportError)
-        noWrites()
-        expect(transaction.staged).toEqual([])
-    })
-    it.each(["CAJA", "TARIMA", "ESQUINERO", "STRETCH"])("does not override fixed catalog consumption for %s by declaring OTHER", async materialType => {
-        Object.assign(packagings[0], { materialType, defaultQuantityBasis: "per_box", defaultQuantityValue: 1 })
-        await issue([material("OTRO PALETIZACIÓN", { basis: "POR CAJA", quantity: 2 })], "catalog_conflict")
-    })
-    it.each(["es", "en"])("reports the specific-material requirement by row in %s over HTTP", async language => {
-        Object.assign(packagings[0], { classification: "generic", materialType: "OTRO" })
-        const buffer = await combinedExcel([material("OTRO PALETIZACIÓN", { basis: "POR CAJA", quantity: 2 })])
-        const app = buildTestApp("/api/products", productRouter)
-        const token = jwt.sign({ sub: 1, type: "staff", permissions: ["products:create"] }, "test-secret")
-        const response = await request(app).post("/api/products/bulk-import/preview")
-            .set("Authorization", `Bearer ${token}`).set("Accept-Language", language)
-            .attach("file", buffer, { filename: "labels.xlsx", contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })
-        expect(response.status).toBe(200)
-        expect(response.body.data.summary.errors).toBe(1)
-        expect(response.body.data.issues).toContainEqual(expect.objectContaining({ row: 2, sheet: INITIAL_PACKAGING_SHEET, field: "packagingCode", message: expect.stringMatching(language === "es" ? /MP-B.*específico/ : /MP-B.*specific/) }))
-        noWrites()
-    })
-    it("requires an explicit OTHER type in the workbook to override OTHER catalog consumption", async () => {
-        Object.assign(packagings[0], { materialType: "OTRO", defaultQuantityBasis: "per_pallet", defaultQuantityValue: 9 })
-        await issue([material("CAJA")], "catalog_conflict")
-    })
-    it.each([
-        ["POR CAJA", 0, "number"], ["POR CAJA", 1.001, "pallet_quantity"],
-        ["", 2, "other_rule_required"], ["POR CAJA", null, "other_rule_required"],
-    ])("rejects invalid explicit OTHER consumption %s/%s", async (basis, quantity, key) => {
-        Object.assign(packagings[0], { materialType: "OTRO", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 })
-        await issue([material("OTRO PALETIZACIÓN", { basis, quantity })], key)
-    })
-    describe("sin TIPO DE MATERIAL: el catálogo decide", () => {
-        const untyped = (overrides: MaterialRow = {}): MaterialRow => ({ skuCode: "JUGO-PINA", packagingCode: "MP-B", ...overrides })
-        beforeEach(() => {
-            Object.assign(packagings[0], { materialType: "CAJA", defaultQuantityBasis: "per_box", defaultQuantityValue: 1 })
-            Object.assign(packagings[1], { materialType: "OTRO", defaultQuantityBasis: null, defaultQuantityValue: null })
-            Object.assign(packagings[2], { materialType: "INDIVIDUAL" })
-            Object.assign(packagings[4], { materialType: "INTERMEDIO" })
-        })
-        it("resuelve individual, intermedio y caja desde el código MP", async () => {
-            const buffer = await combinedExcel([untyped({ packagingCode: "MP-U" }), untyped({ packagingCode: "MP-I" }), untyped()])
-            const preview = await productImportService.previewProductImport(buffer)
-            expect(preview.issues).toEqual([])
-            expect(preview.materials.map(row => [row.materialType, row.level, row.quantityBasis, row.quantity])).toEqual([
-                ["INDIVIDUAL", "unit", "per_unit", 1], ["INTERMEDIO", "intermediate", null, null], ["CAJA", "pallet", "per_box", 1],
-            ])
-            await productImportService.confirmProductImport(buffer, preview.previewHash)
-            expect(UnitMaterial.create).toHaveBeenCalledWith(expect.objectContaining({ quantityPerUnit: 1 }), { transaction })
-            expect(IntermediateMaterial.create).toHaveBeenCalledTimes(1)
-            expect(PalletMaterial.create).toHaveBeenCalledWith(expect.objectContaining({ quantityBasis: "per_box", quantityValue: 1 }), { transaction })
-        })
-        it("admite varias etiquetas por unidad", async () => {
-            const preview = await productImportService.previewProductImport(await combinedExcel([untyped({ packagingCode: "MP-U", basis: "POR UNIDAD", quantity: 2 })]))
-            expect(preview.issues).toEqual([])
-            expect(preview.materials[0]).toMatchObject({ quantityBasis: "per_unit", quantity: 2 })
-        })
-        it("material OTRO usa la forma y cantidad escritas", async () => {
-            const preview = await productImportService.previewProductImport(await combinedExcel([untyped({ packagingCode: "MP-B2", basis: "POR PALLET", quantity: 2.5 })]))
-            expect(preview.issues).toEqual([])
-            expect(preview.materials[0]).toMatchObject({ materialType: "OTRO PALETIZACIÓN", quantityBasis: "per_pallet", quantity: 2.5 })
-        })
-        it("material OTRO sin consumo en catálogo ni en el Excel se rechaza", async () => {
-            await issue([untyped({ packagingCode: "MP-B2" })], "missing_consumption")
-        })
-        it("no deja cambiar el consumo fijo de una caja", async () => {
-            await issue([untyped({ basis: "POR CAJA", quantity: 2 })], "catalog_conflict")
-        })
-        it("intermedio no admite forma ni cantidad", async () => {
-            await issue([untyped({ packagingCode: "MP-I", quantity: 1 })], "intermediate_rule")
-        })
-    })
-    it("un error en Hoja 1 impide guardar materiales válidos", async () => {
-        await expect(productImportService.bulkImportProducts(await combinedExcel([material()], [baseRow({ "Cliente": "Faltante" })]))).rejects.toBeInstanceOf(BulkImportError)
-        noWrites()
-    })
-    it("propaga fallo tardío para rollback de productos, variantes y materiales", async () => {
-        (PalletMaterial.create as jest.Mock).mockRejectedValueOnce(new Error("fallo de material"))
-        const buffer = await combinedExcel([material("INDIVIDUAL", { packagingCode: "MP-U" }), material()])
-        const preview = await productImportService.previewProductImport(buffer)
-        await expect(productImportService.confirmProductImport(buffer, preview.previewHash)).rejects.toThrow("fallo de material")
-        expect(transaction.rollback).toHaveBeenCalledTimes(1)
-        expect(transaction.commit).not.toHaveBeenCalled()
-        expect(transaction.staged).toEqual([])
-        expect(Product.create).toHaveBeenCalledTimes(1)
-        expect(UnitMaterial.create).toHaveBeenCalledTimes(1)
-    })
-    it("exige nueva validación si cambia el catálogo tras el preview", async () => {
-        const buffer = await combinedExcel([material()])
-        const preview = await productImportService.previewProductImport(buffer)
-        packagings[0].unitCost = 100
-        await expect(productImportService.confirmProductImport(buffer, preview.previewHash)).rejects.toMatchObject({ statusCode: 409 })
-        noWrites()
-    })
-    it("admite la segunda hoja vacía sin asociaciones", async () => {
-        const buffer = await combinedExcel([])
-        const preview = await productImportService.previewProductImport(buffer)
-        expect(preview.summary).toMatchObject({ products: 1, variants: 1, errors: 0, pallet: 0 })
-        await productImportService.confirmProductImport(buffer, preview.previewHash)
-        expect(PalletMaterial.create).not.toHaveBeenCalled()
     })
 })

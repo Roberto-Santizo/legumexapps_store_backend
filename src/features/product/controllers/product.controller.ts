@@ -124,7 +124,7 @@ async function previewImport(req: Request, res: Response, next: NextFunction): P
         const preview = await productImportService.previewProductImport(initialImportFile(req))
         const translate = (issue: { row: number; field: string; key: string; sheet?: string; params?: Record<string, unknown> }) => ({ row: issue.row, field: issue.field, sheet: issue.sheet, message: req.t(issue.key, issue.params ?? {}) })
         res.json({ message: req.t("packagingAssociationImport.preview_ready"), data: { ...preview,
-            issues: preview.issues.map(translate), materials: preview.materials.map(row => ({ ...row,
+            issues: preview.issues.map(translate), warnings: preview.warnings.map(translate), materials: preview.materials.map(row => ({ ...row,
                 consumptionRule: row.quantity == null ? req.t(row.level === "intermediate" ? "packagingAssociationImport.rules.variant" : "packagingAssociationImport.rules.missing") : req.t(`packagingAssociationImport.rules.${row.quantityBasis}`, { quantity: row.quantity }),
                 issues: row.issues.map(translate), warnings: row.warnings.map(translate),
             })),
@@ -153,7 +153,7 @@ async function confirmImport(req: Request, res: Response, next: NextFunction): P
 
 async function downloadTemplate(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-        const buffer = await productImportService.buildProductImportTemplate(["sheets", "references", "groups", "rules", "other", "intermediate", "compatibility", "catalog", "after"].map(key => req.t(`initialProductImport.instructions.${key}`)))
+        const buffer = await productImportService.buildProductImportTemplate(["sheets", "references", "rules", "other", "groups", "intermediate", "catalog", "compatibility", "after"].map(key => req.t(`initialProductImport.instructions.${key}`)))
         res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         res.setHeader("Content-Disposition", "attachment; filename=\"plantilla-productos.xlsx\"")
         res.send(buffer)

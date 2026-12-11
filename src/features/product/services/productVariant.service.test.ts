@@ -149,10 +149,17 @@ describe("productVariantService.updateProductVariant", () => {
 describe("SKU global", () => {
     beforeEach(() => { mockVariantFindOne.mockReset(); mockVariantCreate.mockReset() })
     it("rechaza SKU de otra variante incluso inactiva", async () => {
-        mockVariantFindOne.mockResolvedValue({ id: 99, isActive: false })
+        // 1.ª consulta: el producto aún no tiene SKU; 2.ª: el código ya existe en otra variante inactiva.
+        mockVariantFindOne.mockResolvedValueOnce(null).mockResolvedValue({ id: 99, isActive: false })
         await expect(productVariantService.createProductVariant(BASE_CREATE_INPUT)).rejects.toMatchObject({ statusCode: 409, key: "errors.product_variant_skucode_already_exists" })
         expect(mockVariantCreate).not.toHaveBeenCalled()
-        expect(mockVariantFindOne.mock.calls[0][0].where).not.toHaveProperty("isActive")
+        expect(mockVariantFindOne.mock.calls[1][0].where).not.toHaveProperty("isActive")
+    })
+    it("un producto = un SKU: rechaza un segundo SKU activo del mismo producto", async () => {
+        mockVariantFindOne.mockResolvedValue({ id: 7, skuCode: "PTC1240170" })
+        await expect(productVariantService.createProductVariant(BASE_CREATE_INPUT)).rejects.toMatchObject({ statusCode: 409, key: "errors.product_single_sku", params: { skuCode: "PTC1240170" } })
+        expect(mockVariantFindOne.mock.calls[0][0].where).toEqual({ productId: BASE_CREATE_INPUT.productId, isActive: true })
+        expect(mockVariantCreate).not.toHaveBeenCalled()
     })
     it("excluye la variante editada del chequeo global", async () => {
         const update = jest.fn()

@@ -1,23 +1,18 @@
 jest.mock("../../../config/env", () => ({ env: { jwtSecret: "test-secret", jwtExpiresIn: "1h" } }))
 jest.mock("../services/product.service", () => ({ productService: { duplicate: jest.fn() } }))
-jest.mock("../services/productVariant.service", () => ({ productVariantService: { duplicate: jest.fn() } }))
 jest.mock("../services/productImport.service", () => ({ productImportService: {} }))
 import request from "supertest"
 import jwt from "jsonwebtoken"
 import { buildTestApp } from "../../../shared/test-utils/testApp"
 import productRouter from "./product.routes"
-import variantRouter from "./productVariant.routes"
 import { productService } from "../services/product.service"
-import { productVariantService } from "../services/productVariant.service"
 import { AppError } from "../../../shared/errors/AppError"
 
 const productApp = buildTestApp("/api/products", productRouter)
-const variantApp = buildTestApp("/api/product-variants", variantRouter)
 const token = (permissions: string[]) => jwt.sign({ sub: 1, type: "staff", roleId: 1, roleName: "Admin", permissions }, "test-secret")
 beforeEach(() => jest.clearAllMocks())
 for (const [app, path, permission, service, body] of [
     [productApp, "/api/products", "products:create", productService, { displayName: " Copy ", variants: [] }],
-    [variantApp, "/api/product-variants", "products:edit", productVariantService, { skuCode: " NEW ", presentationId: 2 }],
 ] as const) describe(path + "/:id/duplicate", () => {
     test("requires authentication and the intended permission", async () => {
         expect((await request(app).post(`${path}/1/duplicate`).send(body)).status).toBe(401)

@@ -1064,6 +1064,41 @@ describe("quoteService.calculateQuote", () => {
         })
     })
 
+    describe("receta por caja en libras (2026-12-10): la fórmula del sistema de Legumex", () => {
+        // PTC1240170: 6 bolsas de 3 lb = caja de 18 lb; 10 cajas por palet.
+        const POUND = { unitType: "weight", baseFactor: "453.59237", unitCode: "LB" }
+        const formulaVariant = (rows: { rawMaterialId: number; poundsPerBox: string; cost: number }[]) => ({
+            id: 10, boxesPerPallet: 10, bagsPerBox: 6,
+            parentProduct: { productRawMaterials: rows.map(row => ({ rawMaterialId: row.rawMaterialId, percentage: null, poundsPerBox: row.poundsPerBox,
+                usedRawMaterial: { code: `MP${row.rawMaterialId}`, displayName: `MP ${row.rawMaterialId}`, costPerUnit: row.cost, costUnit: POUND } })) },
+            sizePresentation: { netWeightGrams: "1360.77711" },
+            unitMaterials: [{ packagingId: 5, quantityPerUnit: 1, usedUnitMaterial: { isActive: true, classification: "specific", packagingRole: "unit", id: 5, displayName: "Bolsa", unitCost: 0 } }],
+            palletMaterials: [{ quantityBasis: "per_pallet", packagingId: 6, quantityValue: 1, usedPalletMaterial: { isActive: true, classification: "specific", packagingRole: "pallet", displayName: "Caja", unitCost: 0 } }],
+        })
+
+        it("costea las libras de la fórmula: lb por caja × cajas × costo por libra", async () => {
+            mockVariantFindOne.mockResolvedValue(formulaVariant([
+                { rawMaterialId: 1, poundsPerBox: "1.440000", cost: 2 }, { rawMaterialId: 2, poundsPerBox: "16.560000", cost: 1 },
+            ]))
+            const result = await quoteService.calculateQuote(baseInput)
+            // 1.44 lb × 10 cajas × USD 2 = 28.8; 16.56 × 10 × USD 1 = 165.6.
+            expect(result.rawMaterialCost).toBe(194.4)
+            expect(result.breakdown.rawMaterials).toEqual([
+                expect.objectContaining({ rawMaterialId: 1, poundsPerBox: 1.44, percentage: 8, quantityPerUnit: 0.24, totalUnits: 60, lineTotal: 28.8 }),
+                expect.objectContaining({ rawMaterialId: 2, poundsPerBox: 16.56, percentage: 92, quantityPerUnit: 2.76, totalUnits: 60, lineTotal: 165.6 }),
+            ])
+        })
+
+        it("si la fórmula no da el peso de la caja, lo dice en libras", async () => {
+            mockVariantFindOne.mockResolvedValue(formulaVariant([
+                { rawMaterialId: 1, poundsPerBox: "1.5", cost: 2 }, { rawMaterialId: 2, poundsPerBox: "16", cost: 1 },
+            ]))
+            await expect(quoteService.calculateQuote(baseInput)).rejects.toMatchObject({
+                key: "errors.fixed_recipe_pounds_must_match_box", params: { totalPounds: 17.5, boxPounds: 18 },
+            })
+        })
+    })
+
     describe("receta fija validada por % (pivote 2026-09-19): el admin fija el %, el cliente nunca lo puede alterar", () => {
         it("rechaza si los % de una receta fija no suman 100 (± 0.5) -- producto mal configurado, error distinto al del mix", async () => {
             mockVariantFindOne.mockResolvedValue({

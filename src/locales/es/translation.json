@@ -152,8 +152,6 @@
     "subcategory_image_invalid": "Selecciona una imagen PNG, JPG o WEBP válida.",
     "subcategory_image_too_large": "La imagen supera el límite de 5 MB.",
     "product_variant_skucode_already_exists": "El SKU {{skuCode}} ya existe (incluye variantes inactivas).",
-    "bulk_import_product_group_required": "Grupo de producto es obligatorio.",
-    "bulk_import_product_group_inconsistent": "El grupo {{group}} tiene valores distintos para {{field}}; compara con la fila {{firstRow}}.",
     "bulk_import_unknown_product_sku": "El SKU {{skuCode}} no corresponde a una variante y producto activos.",
     "not_found": "{{resource}} con id {{id}} no fue encontrado",
     "unique_constraint": "El recurso ya existe",
@@ -453,7 +451,33 @@
     "packaging_cost_update_unknown_code": "No existe un material de empaque con el código \"{{code}}\". No cambies el Código del archivo descargado.",
     "packaging_cost_update_inactive": "El material {{code}} está inactivo. Actívalo antes de actualizar sus costos o quita la fila.",
     "packaging_cost_update_unit_cost_required": "El Costo tramo 1 del material {{code}} es obligatorio.",
-    "packaging_cost_update_changed": "Los costos cambiaron desde la vista previa (otro usuario los editó o el archivo es otro). Vuelve a revisar la vista previa."
+    "packaging_cost_update_changed": "Los costos cambiaron desde la vista previa (otro usuario los editó o el archivo es otro). Vuelve a revisar la vista previa.",
+    "product_raw_material_pounds_required": "Indica las libras por caja de esta materia prima.",
+    "product_raw_material_pounds_ceiling_exceeded": "La receta sumaría {{totalPounds}} lb y la caja pesa {{boxPounds}} lb. Ajusta esta u otra materia prima antes de guardar.",
+    "fixed_recipe_pounds_must_match_box": "Este producto tiene una receta mal configurada: suma {{totalPounds}} lb y la caja pesa {{boxPounds}} lb. Contacta al administrador para corregirla.",
+    "product_single_sku": "Este producto ya tiene su SKU ({{skuCode}}). Cada producto tiene un solo SKU con su propia fórmula: para otra presentación crea o duplica el producto.",
+    "product_formula_import": {
+      "formula": "No use fórmulas de Excel en la hoja Fórmula; escriba el valor.",
+      "sku_required": "Falta el SKU.",
+      "code_required": "Falta el código de la línea.",
+      "quantity_required": "Falta la cantidad por caja.",
+      "quantity_positive": "La cantidad por caja debe ser un número mayor que 0 (recibido: {{value}}).",
+      "boolean": "Predeterminado debe ser SI o NO.",
+      "unknown_sku": "El SKU {{sku}} no está en la hoja Productos de este archivo.",
+      "duplicate_code": "El código {{code}} ya está en la fórmula de este SKU (fila {{firstRow}}).",
+      "ambiguous_code": "El código {{code}} existe como materia prima y como empaque; corríjalo en el catálogo.",
+      "inactive_raw_material": "La materia prima {{code}} está inactiva.",
+      "raw_material_group": "Una materia prima no lleva Grupo de opciones ni Predeterminado.",
+      "pallet_kit_skipped": "{{code}} se omite: tarima, esquinero y stretch los pone el kit de paletizado.",
+      "unit_quantity": "{{quantity}} por caja entre {{units}} unidades por caja no da una cantidad por unidad con máximo 2 decimales.",
+      "box_quantity": "La caja {{code}} va 1 por caja.",
+      "catalog_difference": "{{code}}: la fórmula dice {{quantity}} por caja y el catálogo tiene {{catalog}}; se usa la de la fórmula.",
+      "source_code": "{{code}} es una materia prima de origen (fruta fresca): use la fórmula de reempaque con su materia prima procesada (PCS/PCI).",
+      "unknown_code": "El código {{code}} no existe en materias primas ni en empaques. Si es energía u otro costo, quite la línea.",
+      "no_raw_materials": "La fórmula del SKU {{sku}} no tiene ninguna materia prima.",
+      "pounds_not_box_weight": "La fórmula del SKU {{sku}} suma {{totalPounds}} lb de materia prima y la caja pesa {{boxPounds}} lb.",
+      "formula_missing": "El SKU {{sku}} no tiene fórmula en la hoja Fórmula; su receta y empaques se configuran después en pantalla."
+    }
   },
   "quoteReview": {
     "email": {
@@ -615,15 +639,15 @@
   },
   "initialProductImport": {
     "instructions": {
-      "sheets": "Una fila por variante en Productos y Variantes; una fila por material en Materiales de Empaque. SKU conecta las hojas.",
-      "references": "Solo altas: SKU debe ser nuevo y estar en la primera hoja. Código MP, presentación, cliente y subcategoría deben existir y estar activos; categoría es obligatoria y la subcategoría debe pertenecer a ella. Los productos importados se crean como no orgánicos. La columna Orgánico de plantillas anteriores se ignora. Para registrar un producto orgánico, usa la creación o edición individual.",
-      "groups": "Grupos de producto agrupan variantes; repita sus datos de forma consistente. Grupo de opciones debe existir: con grupo exige SI/NO y exactamente un SI por SKU/grupo; fijo deja grupo y predeterminado vacíos.",
-      "rules": "El nivel y el tipo de cada material salen de su CÓDIGO MP (¿Para qué se usa este material?); no hay columna de tipo. Empaque individual: POR UNIDAD y cantidad positiva; vacía = 1; permite varias etiquetas por unidad. Paletización (caja, esquinero, tarima, stretch): deje forma/cantidad vacías y se usa el consumo del catálogo.",
-      "other": "Material de paletización tipo OTRO: escriba POR CAJA/POR PALLET y cantidad positiva con máximo dos decimales, salvo que el catálogo ya tenga su consumo.",
-      "intermediate": "Empaque intermedio: requiere Unidades por empaque intermedio en la variante; forma/cantidad vacías. Se conserva su cálculo actual.",
-      "compatibility": "La segunda hoja es opcional; archivos antiguos de una hoja siguen funcionando. Máximo 5 MB, 5000 variantes y 1000 materiales. No use fórmulas.",
-      "catalog": "Solo materiales específicos; no se crean materiales ni grupos ni se cambian defaults del catálogo. Las reglas fijas deben coincidir con el catálogo. Solo un material OTRO admite una regla explícita propia. Plantillas anteriores con TIPO DE MATERIAL siguen funcionando. Todas las alternativas pallet de un grupo tienen igual consumo.",
-      "after": "Valide ambas hojas y revise el preview antes de confirmar. Todo se crea en una transacción; cualquier error cancela todo. Imágenes, recetas e ingredientes se configuran después."
+      "sheets": "Hoja Productos: una fila por producto con su único SKU (un producto = un SKU con su propia fórmula). Hoja Fórmula: una fila por línea de la fórmula de su sistema. El SKU conecta las hojas.",
+      "references": "Solo altas: el SKU debe ser nuevo. Presentación, cliente, categoría y subcategoría deben existir y estar activos; la subcategoría debe pertenecer a la categoría. Los productos importados se crean como no orgánicos; la receta acepta materias primas orgánicas y no orgánicas mezcladas.",
+      "groups": "Grupo de opciones (opcional, solo empaques alternativos, por ejemplo dos bolsas): debe existir; con grupo escriba SI/NO en Predeterminado y exactamente un SI por SKU y grupo. Sin grupo deje ambas vacías.",
+      "rules": "Cantidad por caja: materia prima en libras por caja; bolsa o botella en unidades por caja (se divide entre Unidades por caja); caja siempre 1; etiqueta u otro material OTRO, su cantidad por caja. El código decide qué es cada línea.",
+      "other": "La receta de cada SKU debe sumar el peso de su caja: Unidades por caja × peso de la presentación (6 × 3 lb = 18 lb), con 0.5 % de tolerancia. El % de cada materia prima se calcula solo.",
+      "intermediate": "Empaque intermedio: requiere Unidades por empaque intermedio en el producto; su cantidad en la fórmula no se usa.",
+      "compatibility": "La hoja Fórmula es opcional: sin ella se crean solo los productos. Máximo 5 MB, 5000 productos y 10000 líneas de fórmula. No use fórmulas de Excel. La columna Descripción es solo referencia.",
+      "catalog": "Tarima, esquinero y stretch los pone el kit de paletizado: se omiten con aviso. Códigos que no son materia prima ni empaque (energía) dan error: quítelos. Fruta fresca (MP…) no se carga: use la fórmula de reempaque con la materia prima procesada.",
+      "after": "Revise la vista previa antes de confirmar. Todo se crea en una transacción; cualquier error cancela todo. Imágenes e ingredientes se configuran después."
     }
   }
 }

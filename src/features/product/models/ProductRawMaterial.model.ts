@@ -27,13 +27,20 @@ class ProductRawMaterial extends BaseCatalogModel {
     })
     declare rawMaterialId: number
 
-    // % del peso neto fijado por el admin; el cliente nunca puede alterarlo. Las filas activas de un
-    // producto deben sumar 100 al cotizar.
+    // Receta ANTERIOR: % del peso neto. Las filas nuevas guardan libras por caja (poundsPerBox) y el % se
+    // deriva con el SKU al cotizar (shared/utils/recipePounds.util). Se conserva para leer filas viejas.
     @Column({
         type: DataType.DECIMAL(5, 2),
         allowNull: true
     })
-    declare percentage: number
+    declare percentage: number | null
+
+    // Libras de esta materia prima en UNA caja, como la fórmula del sistema de Legumex (2026-12-10).
+    @Column({
+        type: DataType.DECIMAL(14, 6),
+        allowNull: true
+    })
+    declare poundsPerBox: number | null
 
     @Column({
         type: DataType.INTEGER,

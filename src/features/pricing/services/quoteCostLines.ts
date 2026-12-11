@@ -33,6 +33,8 @@ export interface RawMaterialLine {
     rawMaterialId: number
     code?: string
     percentage?: number
+    // Receta por caja (productos definidos desde 2026-12-10): libras de esta materia prima en una caja.
+    poundsPerBox?: number
     gramsPerUnit?: number
     quantityUnit?: string
     displayName: string

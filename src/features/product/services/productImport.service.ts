@@ -4,10 +4,10 @@ import type { ParsedWorkbook, ParsedRow, ParsedWorksheet } from "../../../shared
 import { createHash } from "node:crypto"
 import { Transaction } from "sequelize"
 import { buildPackagingAssociationPlan, writePackagingAssociationPlan } from "./productPackagingImport.service"
-import { parseInitialPackagingSheet } from "./initialPackagingImport.service"
+import { buildFormulaPlan, readFormulaSheet, FormulaSku } from "./productFormulaImport"
 import PackagingGroup from "../../packagingGroup/models/PackagingGroup.model"
-import { MAX_PRODUCT_PACKAGING_IMPORT_ROWS } from "../constants/productPackagingImport.constant"
-import { INITIAL_PRODUCT_SHEET, INITIAL_PACKAGING_SHEET, INITIAL_PACKAGING_COLUMNS } from "../constants/initialPackagingImport.constant"
+import { PRODUCT_SHEET, FORMULA_SHEET, FORMULA_COLUMNS, MAX_FORMULA_ROWS } from "../constants/productFormulaImport.constant"
+import ProductRawMaterial from "../models/ProductRawMaterial.model"
 import ExcelJS from "exceljs"
 import sequelize from "../../../database/connection"
 import Product from "../models/Product.model"
@@ -38,7 +38,7 @@ import {
     REQUIRED_PRODUCT_IMPORT_FIELDS,
 } from "../constants/productImport.constant"
 
-// Importación unificada: una fila por variante, producto agrupado por clave explícita.
+// Importación de productos: una fila por producto con su único SKU; su fórmula va en la hoja "Fórmula".
 type RowValidation = {
     rowNumber: number
     rowIssues: RowIssue[]
@@ -48,7 +48,6 @@ type RowValidation = {
 interface ProductImportCandidate {
     rowNumber: number
     input: CreateProductInput
-    productGroup: string
     categoryId: number | null
     variant: Omit<CreateProductVariantInput, "productId">
 }
@@ -170,8 +169,6 @@ function processProductImportRow(
 ): ProductImportCandidate | null {
     const read = (field: ProductImportField) => readImportCell(row, columns.get(field))
     const ctx: RowValidation = { rowNumber, rowIssues: [], manuallyValidatedFields: new Set() }
-    const productGroup = readTrimmedText(read("productGroup"))
-    if (!productGroup) ctx.rowIssues.push({ row: rowNumber, field: "productGroup", key: "errors.bulk_import_product_group_required" })
     const category = readTrimmedText(read("category")) ?? ""
     const categoryId = resolveCategoryField(read("category"), catalogs, ctx)
     const subCategoryId = resolveSubCategoryField(read("subCategory"), categoryId, category, catalogs, ctx)
@@ -206,8 +203,8 @@ function processProductImportRow(
         else firstSkuRows.set(key, rowNumber)
     }
     rowIssues.push(...ctx.rowIssues)
-    if (!validated || !parsed.success || !productGroup || ctx.rowIssues.length) return null
-    return { rowNumber, input: validated, productGroup, categoryId: categoryId ?? null, variant: parsed.data }
+    if (!validated || !parsed.success || ctx.rowIssues.length) return null
+    return { rowNumber, input: validated, categoryId: categoryId ?? null, variant: parsed.data }
 }
 
 async function loadNamedCatalogs(transaction?: Transaction): Promise<NamedCatalogs> {
@@ -239,11 +236,12 @@ async function buildProductImportPlan(buffer: Buffer, transaction?: Transaction)
     if (!buffer.length) throw new AppError(422, "errors.bulk_import_empty_file")
     if (buffer.length > 5 * 1024 * 1024) throw new AppError(422, "errors.packaging_association_import.file_size")
     const workbook: ParsedWorkbook = await loadWorkbookFromBuffer(buffer)
-    const sheet = workbook.worksheets.find(row => normalizeImportText(row.name) === normalizeImportText(INITIAL_PRODUCT_SHEET)) ?? workbook.worksheets[0]
-    const materialSheet = workbook.worksheets.find(row => normalizeImportText(row.name) === normalizeImportText(INITIAL_PACKAGING_SHEET))
+    const sheet = workbook.worksheets.find(row => normalizeImportText(row.name) === normalizeImportText(PRODUCT_SHEET)) ?? workbook.worksheets[0]
+    const formulaSheet = workbook.worksheets.find(row => normalizeImportText(row.name) === normalizeImportText(FORMULA_SHEET))
     if (!sheet || sheet.rowCount <= 1) throw new AppError(422, "errors.bulk_import_empty_file")
     const columns = validateProductImportHeaders(sheet)
     if (sheet.rowCount - 1 > MAX_PRODUCT_IMPORT_ROWS) throw new AppError(422, "errors.bulk_import_too_many_rows", { max: MAX_PRODUCT_IMPORT_ROWS })
+    const formulaLines = formulaSheet ? readFormulaSheet(formulaSheet) : []
     const options = transaction ? { transaction, lock: transaction.LOCK.UPDATE } : {}
     const [catalogs, variants, products, presentationRows] = await Promise.all([
         loadNamedCatalogs(transaction), ProductVariant.findAll({ ...options, attributes: ["skuCode"] }),
@@ -252,7 +250,7 @@ async function buildProductImportPlan(buffer: Buffer, transaction?: Transaction)
     const presentations = bucketByNormalizedText(presentationRows, p => p.displayLabel)
     const existingSkus = new Set(variants.map(v => skuCodeKey(v.skuCode)))
     const firstSkuRows = new Map<string, number>()
-    const groups = new Map<string, ProductImportCandidate[]>()
+    const candidates: ProductImportCandidate[] = []
     const rowIssues: RowIssue[] = []
     for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber++) {
         const row = sheet.getRow(rowNumber)
@@ -263,73 +261,74 @@ async function buildProductImportPlan(buffer: Buffer, transaction?: Transaction)
         if (formula) { rowIssues.push({ row: rowNumber, field: "row", key: "errors.packaging_association_import.formula" }); continue }
         if (isImportRowBlank(row, columns)) continue
         const candidate = processProductImportRow(row, rowNumber, columns, catalogs, presentations, existingSkus, firstSkuRows, rowIssues)
-        if (!candidate) continue
-        // La clave se compara literalmente después de trim; nombres no intervienen.
-        const rows = groups.get(candidate.productGroup) ?? []
-        rows.push(candidate)
-        groups.set(candidate.productGroup, rows)
+        if (candidate) candidates.push(candidate)
     }
-    for (const [group, rows] of groups) {
-        const first = rows[0]
-        const presentationsSeen = new Set<number>()
-        for (const row of rows) {
-            if (row.categoryId !== first.categoryId) rowIssues.push({ row: row.rowNumber, field: "category", key: "errors.bulk_import_product_group_inconsistent", params: { group, field: "category", firstRow: first.rowNumber } })
-            for (const field of ["displayName", "clientId", "subCategoryId", "additionalCostPerUnit", "translations"] as const) {
-                if (JSON.stringify(row.input[field]) !== JSON.stringify(first.input[field])) {
-                    rowIssues.push({ row: row.rowNumber, field, key: "errors.bulk_import_product_group_inconsistent", params: { group, field, firstRow: first.rowNumber } })
-                }
-            }
-            if (presentationsSeen.has(row.variant.presentationId)) rowIssues.push({ row: row.rowNumber, field: "presentationId", key: "errors.product_variant_presentation_already_used" })
-            presentationsSeen.add(row.variant.presentationId)
-        }
-    }
-    if (!groups.size && !rowIssues.length) throw new AppError(422, "errors.bulk_import_empty_file")
+    if (!candidates.length && !rowIssues.length) throw new AppError(422, "errors.bulk_import_empty_file")
     const takenSlugs = new Set(products.map(p => p.urlSlug))
-    const slugs = new Map<string, string>()
-    for (const [group, rows] of groups) {
-        const slug = await generateUniqueSlug(rows[0].input.displayName, async candidate => takenSlugs.has(candidate))
+    const slugs = new Map<number, string>()
+    for (const candidate of candidates) {
+        const slug = await generateUniqueSlug(candidate.input.displayName, async value => takenSlugs.has(value))
         takenSlugs.add(slug)
-        slugs.set(group, slug)
+        slugs.set(candidate.rowNumber, slug)
     }
-    const initialVariants = [...groups.values()].flat().map(row => ({ ...row.variant, id: row.rowNumber, productId: row.rowNumber, isActive: true }))
-    const materialRows = parseInitialPackagingSheet(materialSheet)
-    const materials = materialSheet ? await buildPackagingAssociationPlan(materialRows, transaction, {
+    const presentationOf = (id: number) => presentationRows.find(presentation => presentation.id === id)
+    // La fórmula solo se cruza con SKU que se crean en este libro (y válidos); un SKU con error ya se informa en Productos.
+    const formulaSkus = new Map<string, FormulaSku>()
+    for (const candidate of candidates) {
+        const weight = presentationOf(candidate.variant.presentationId)?.netWeightGrams
+        formulaSkus.set(skuCodeKey(candidate.variant.skuCode), { row: candidate.rowNumber, skuCode: candidate.variant.skuCode,
+            bagsPerBox: candidate.variant.bagsPerBox, netWeightGrams: weight == null ? null : Number(weight) })
+    }
+    const skusWithErrors = new Set([...firstSkuRows.entries()].filter(([, row]) => rowIssues.some(issue => issue.row === row)).map(([key]) => key))
+    const formula = await buildFormulaPlan(formulaLines.filter(line => !skusWithErrors.has(skuCodeKey(line.skuCode))), formulaSkus, transaction)
+    const initialVariants = candidates.map(row => ({ ...row.variant, id: row.rowNumber, productId: row.rowNumber, isActive: true }))
+    const materials = formula.packagingRows.length ? await buildPackagingAssociationPlan(formula.packagingRows, transaction, {
         variants: initialVariants,
         products: initialVariants.map(row => ({ id: row.productId, isActive: true })),
     }) : null
     const materialIssues = materials?.plan.flatMap(row => row.preview.issues) ?? []
-    const issues = [...rowIssues.map(issue => ({ ...issue, sheet: INITIAL_PRODUCT_SHEET })), ...materialIssues.map(issue => ({ ...issue, sheet: INITIAL_PACKAGING_SHEET }))]
+    const warnings = [...formula.warnings]
+    if (formulaSheet) for (const candidate of candidates) {
+        if (!formulaLines.some(line => skuCodeKey(line.skuCode) === skuCodeKey(candidate.variant.skuCode))) warnings.push({ sheet: PRODUCT_SHEET, row: candidate.rowNumber,
+            field: "skuCode", key: "errors.product_formula_import.formula_missing", params: { sku: candidate.variant.skuCode } })
+    }
+    const issues = [...rowIssues.map(issue => ({ ...issue, sheet: PRODUCT_SHEET })), ...formula.issues,
+        ...materialIssues.map(issue => ({ ...issue, sheet: FORMULA_SHEET }))]
+    const recipeRows = [...formula.recipes.values()].flat()
     const summary = {
-        products: groups.size, variants: initialVariants.length,
+        products: candidates.length, variants: candidates.length, recipes: recipeRows.length,
         unit: materials?.plan.filter(row => row.preview.level === "unit").length ?? 0,
         intermediate: materials?.plan.filter(row => row.preview.level === "intermediate").length ?? 0,
         pallet: materials?.plan.filter(row => row.preview.level === "pallet").length ?? 0,
-        errors: issues.length, warnings: materials?.plan.reduce((total, row) => total + row.preview.warnings.length, 0) ?? 0,
+        errors: issues.length, warnings: warnings.length + (materials?.plan.reduce((total, row) => total + row.preview.warnings.length, 0) ?? 0),
     }
-    const productRows = [...groups.values()].flat().map(row => ({ row: row.rowNumber, productGroup: row.productGroup,
+    const productRows = candidates.map(row => ({ row: row.rowNumber,
         skuCode: row.variant.skuCode, displayName: row.input.displayName, presentationId: row.variant.presentationId,
-        presentation: presentationRows.find(presentation => presentation.id === row.variant.presentationId)?.displayLabel ?? "",
+        presentation: presentationOf(row.variant.presentationId)?.displayLabel ?? "",
         boxesPerPallet: row.variant.boxesPerPallet, bagsPerBox: row.variant.bagsPerBox, unitsPerIntermediatePackage: row.variant.unitsPerIntermediatePackage ?? null }))
     const previewHash = createHash("sha256").update(JSON.stringify({ file: createHash("sha256").update(buffer).digest("hex"), productRows,
-        inputs: [...groups.entries()], slugs: [...slugs.entries()], existingSkus: [...existingSkus].sort(), takenSlugs: [...takenSlugs].sort(),
+        inputs: candidates, slugs: [...slugs.entries()], existingSkus: [...existingSkus].sort(), takenSlugs: [...takenSlugs].sort(),
         catalogs: Object.fromEntries(Object.entries(catalogs).map(([key, value]) => [key, [...value.entries()]])),
-        presentations: presentationRows, packagingHash: materials?.previewHash ?? null,
+        presentations: presentationRows, recipes: recipeRows, formulaIssues: formula.issues, formulaWarnings: formula.warnings,
+        packagingHash: materials?.previewHash ?? null,
     })).digest("hex")
-    return { groups, slugs, materials, issues, summary, productRows, previewHash }
+    return { candidates, slugs, recipes: formula.recipes, recipeRows, materials, issues, warnings, summary, productRows, previewHash }
 }
 
 type ProductImportPlan = Awaited<ReturnType<typeof buildProductImportPlan>>
 async function writeProductImportPlan(plan: ProductImportPlan, transaction: Transaction) {
     if (plan.issues.length) throw new BulkImportError(plan.issues)
     const variantIds = new Map<number, number>()
-    for (const [group, rows] of plan.groups) {
-        const { translations, ...input } = rows[0].input
-        const product = await Product.create({ ...input, urlSlug: plan.slugs.get(group), imageUrl: null }, { transaction })
+    for (const row of plan.candidates) {
+        const { translations, ...input } = row.input
+        const product = await Product.create({ ...input, urlSlug: plan.slugs.get(row.rowNumber), imageUrl: null }, { transaction })
         if (translations?.en?.displayName) await ProductTranslation.create({ productId: product.id, language: "en", displayName: translations.en.displayName }, { transaction })
-        for (const row of rows) {
-            const variant = await ProductVariant.create({ ...row.variant, productId: product.id, unitsPerIntermediatePackage: row.variant.unitsPerIntermediatePackage ?? null }, { transaction })
-            variantIds.set(row.rowNumber, variant.id)
-        }
+        const variant = await ProductVariant.create({ ...row.variant, productId: product.id, unitsPerIntermediatePackage: row.variant.unitsPerIntermediatePackage ?? null }, { transaction })
+        variantIds.set(row.rowNumber, variant.id)
+        // Receta por caja en libras, en el orden de la fórmula; el % se deriva con este SKU al cotizar.
+        const recipe = plan.recipes.get(skuCodeKey(row.variant.skuCode)) ?? []
+        if (recipe.length) await ProductRawMaterial.bulkCreate(recipe.map((line, index) => ({ productId: product.id, rawMaterialId: line.rawMaterialId,
+            poundsPerBox: line.poundsPerBox, percentage: null, displayOrder: index, isActive: true })), { transaction })
     }
     if (plan.materials) await writePackagingAssociationPlan(plan.materials.plan, transaction, variantIds)
     return { products: plan.summary.products, variants: plan.summary.variants }
@@ -343,8 +342,8 @@ async function bulkImportProducts(buffer: Buffer): Promise<{ products: number; v
 
 async function previewProductImport(buffer: Buffer) {
     const plan = await buildProductImportPlan(buffer)
-    return { previewHash: plan.previewHash, summary: plan.summary, products: plan.productRows,
-        materials: plan.materials?.plan.map(row => row.preview) ?? [], issues: plan.issues }
+    return { previewHash: plan.previewHash, summary: plan.summary, products: plan.productRows, recipes: plan.recipeRows,
+        materials: plan.materials?.plan.map(row => row.preview) ?? [], issues: plan.issues, warnings: plan.warnings }
 }
 
 async function confirmProductImport(buffer: Buffer, previewHash: string) {
@@ -360,12 +359,12 @@ async function confirmProductImport(buffer: Buffer, previewHash: string) {
 
 async function buildProductImportTemplate(instructions: string[] = []): Promise<Buffer> {
     const workbook = new ExcelJS.Workbook()
-    const sheet = workbook.addWorksheet(INITIAL_PRODUCT_SHEET)
+    const sheet = workbook.addWorksheet(PRODUCT_SHEET)
     sheet.columns = Object.entries(PRODUCT_IMPORT_COLUMNS).map(([key, column]) => ({ header: column.header.toUpperCase(), key, width: 28 }))
-    sheet.getColumn("skuCode").numFmt = "@"; sheet.getColumn("productGroup").numFmt = "@"
-    const materials = workbook.addWorksheet(INITIAL_PACKAGING_SHEET)
-    materials.columns = Object.entries(INITIAL_PACKAGING_COLUMNS).map(([key, column]) => ({ header: column.header, key, width: 28 }))
-    materials.getColumn("skuCode").numFmt = "@"; materials.getColumn("packagingCode").numFmt = "@"
+    sheet.getColumn("skuCode").numFmt = "@"
+    const materials = workbook.addWorksheet(FORMULA_SHEET)
+    materials.columns = Object.entries(FORMULA_COLUMNS).map(([key, column]) => ({ header: column.header.toUpperCase(), key, width: key === "description" ? 48 : 24 }))
+    materials.getColumn("skuCode").numFmt = "@"; materials.getColumn("code").numFmt = "@"
     for (const tab of [sheet, materials]) {
         tab.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } }
         tab.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF24543B" } }
@@ -377,11 +376,14 @@ async function buildProductImportTemplate(instructions: string[] = []): Promise<
     help.columns = [{ header: "Instrucciones / Instructions", key: "help", width: 130 }]
     help.getRow(1).font = { bold: true }
     for (const line of instructions) help.addRow({ help: line })
-    help.addRow({ help: "Productos y Variantes: ASIAN-1 | AB-816 | Bolsa 16 oz | 60 | 8 | 6 | Vegetales | Congelados | Walmart | Asian Blend | Asian Blend | [vacío]" })
-    help.addRow({ help: "Los SKU nuevos usan el kit de paletizado: TARIMA, ESQUINERO y STRETCH se suman solos por pallet, no los agregues aquí." })
-    help.addRow({ help: "Materiales de Empaque: el nivel y el tipo salen del material (¿Para qué se usa este material?) según su CÓDIGO MP; no se escriben aquí." })
-    help.addRow({ help: "Materiales de Empaque: AB-816 | CODIGO-MP-REAL | [grupo real o vacío] | [SI/NO con grupo] | [vacío] | [vacío]" })
-    help.addRow({ help: "Materiales de Empaque (material OTRO de paletización): AB-816 | CODIGO-MP-OTRO | [vacío] | [vacío] | POR PALLET | 2.5" })
+    help.addRow({ help: "Productos: PTC1240170 | Bolsa 3 lb | 10 | 6 | [vacío] | Frutas | Mezclas | Cliente | Mezcla tropical | Tropical mix | [vacío]" })
+    help.addRow({ help: "Fórmula, ejemplo (copie la de su sistema, una fila por línea; Cantidad por caja = la Cantidad de su fórmula cuando Por serie es el tamaño de la caja):" })
+    help.addRow({ help: "    PTC1240170 | PCI1030101 | MANGO CHUNKS | 1.44   → materia prima: libras por caja" })
+    help.addRow({ help: "    PTC1240170 | PCS1010102 | PIÑA CHUNKS | 16.56  → la receta debe sumar el peso de la caja (6 × 3 lb = 18 lb)" })
+    help.addRow({ help: "    PTC1240170 | ME-BW0059 | Bolsa 3 lb | 6        → bolsa: unidades por caja (6 en caja de 6 = 1 por unidad)" })
+    help.addRow({ help: "    PTC1240170 | ME-CW0049 | Caja 6 x 3 lb | 1     → caja: siempre 1" })
+    help.addRow({ help: "    PTC1240170 | ME-EG0001 | Etiqueta | 2          → etiqueta (OTRO): su cantidad por caja" })
+    help.addRow({ help: "Tarima, esquinero y stretch los pone el kit de paletizado: si vienen en la fórmula se omiten con aviso. Energía y otros códigos que no son materia prima ni empaque: quítelos (dan error)." })
     const [categories, subCategories] = await Promise.all([
         Category.findAll({ where: { isActive: true }, order: [["displayName", "ASC"]] }),
         SubCategory.findAll({ where: { isActive: true }, order: [["displayName", "ASC"]] }),
@@ -418,10 +420,9 @@ async function buildProductImportTemplate(instructions: string[] = []): Promise<
     help.addRow({ help: "PackagingGroup" })
     for (const group of groups) help.addRow({ help: group.displayName })
     if (groups.length) workbook.definedNames.add(`'INSTRUCCIONES'!$A$${firstGroupRow}:$A$${firstGroupRow + groups.length - 1}`, "InitialPackagingGroups")
-    const lastMaterialRow = MAX_PRODUCT_PACKAGING_IMPORT_ROWS + 1
-    const letter = (key: keyof typeof INITIAL_PACKAGING_COLUMNS) => materials.getColumn(key).letter
+    const lastMaterialRow = MAX_FORMULA_ROWS + 1
+    const letter = (key: keyof typeof FORMULA_COLUMNS) => materials.getColumn(key).letter
     addImportValidation(materials, `${letter("isDefault")}2:${letter("isDefault")}${lastMaterialRow}`, { type: "list", allowBlank: true, formulae: ['"SI,NO"'] })
-    addImportValidation(materials, `${letter("basis")}2:${letter("basis")}${lastMaterialRow}`, { type: "list", allowBlank: true, formulae: ['"POR UNIDAD,POR CAJA,POR PALLET"'] })
     if (groups.length) addImportValidation(materials, `${letter("group")}2:${letter("group")}${lastMaterialRow}`, { type: "list", allowBlank: true, formulae: ["InitialPackagingGroups"] })
     return writeWorkbookToBuffer(workbook)
 }

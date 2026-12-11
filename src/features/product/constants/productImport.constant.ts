@@ -1,6 +1,5 @@
-// Productos y variantes: una fila por SKU; grupo explícito, no por nombre.
+// Productos: una fila por producto con su ÚNICO SKU (un producto = un SKU con su fórmula, 2026-12-10).
 export type ProductImportField =
-    | "productGroup"
     | "skuCode"
     | "presentationLabel"
     | "boxesPerPallet"
@@ -20,7 +19,6 @@ interface ImportColumnDef {
 
 // Aliases ya normalizados con normalizeImportText (minúsculas, sin acentos).
 export const PRODUCT_IMPORT_COLUMNS: Record<ProductImportField, ImportColumnDef> = {
-    productGroup: { header: "Grupo de producto", aliases: ["grupo de producto", "product group"] },
     skuCode: { header: "SKU / Número de artículo", aliases: ["sku / numero de articulo", "sku", "sku code", "codigo sku"] },
     presentationLabel: { header: "Presentación", aliases: ["presentacion", "presentation"] },
     boxesPerPallet: { header: "Cajas por palet", aliases: ["cajas por palet", "cajas por pallet"] },
@@ -35,7 +33,6 @@ export const PRODUCT_IMPORT_COLUMNS: Record<ProductImportField, ImportColumnDef>
 }
 
 export const REQUIRED_PRODUCT_IMPORT_FIELDS: ProductImportField[] = [
-    "productGroup",
     "skuCode",
     "presentationLabel",
     "boxesPerPallet",

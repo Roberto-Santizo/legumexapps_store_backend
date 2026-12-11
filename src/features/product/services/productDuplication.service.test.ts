@@ -45,12 +45,13 @@ beforeEach(() => {
     mock(Variant.findOne).mockImplementation(async ({ where }) => {
         if (where[Op.and]) return collision ? sku : null
         if (where.presentationId) return where.productId === 1 && where.presentationId === 5 ? sku : null
+        if (where.id === undefined) return where.productId === 1 ? sku : null // un SKU por producto
         return foreign ? null : sku
     })
     mock(Variant.create).mockImplementation(async data => { written.push(data); return { ...data, id: 20 } })
     mock(productHasImportedRawMaterial).mockResolvedValue(false)
     mock(Translation.findAll).mockResolvedValue([{ productId: 1, language: "en", displayName: "English" }])
-    mock(Recipe.findAll).mockResolvedValue([{ isActive: true, rawMaterialId: 8, percentage: "100.00", displayOrder: 2 }, { isActive: false, rawMaterialId: 99 }])
+    mock(Recipe.findAll).mockResolvedValue([{ isActive: true, rawMaterialId: 8, percentage: null, poundsPerBox: "12.000000", displayOrder: 2 }, { isActive: false, rawMaterialId: 99 }])
     mock(Ingredient.findAll).mockResolvedValue([{ isActive: true, ingredientId: 9, grams: "1.234", referenceNetWeightGrams: "500.00", displayOrder: 3 }, { isActive: false, ingredientId: 99 }])
     mock(Unit.findAll).mockResolvedValue([{ isActive: true, packagingId: 11, quantityPerUnit: "2.5000", optionGroup: "bag", optionGroupId: 9, isDefault: true }, { isActive: false, packagingId: 99 }])
     mock(Intermediate.findAll).mockResolvedValue([{ isActive: true, packagingId: 12, optionGroup: "box", isDefault: false }, { isActive: false, packagingId: 99 }])
@@ -68,7 +69,7 @@ test("copies product values exactly, clears image, copies translations and ONLY 
 test("preserves every association field and uses the transaction for reads and writes", async () => {
     await duplicateProduct(1, input)
     expect(Translation.bulkCreate).toHaveBeenCalledWith([{ productId: 10, language: "en", displayName: "English" }], { transaction: tx })
-    expect(Recipe.bulkCreate).toHaveBeenCalledWith([{ productId: 10, rawMaterialId: 8, percentage: "100.00", displayOrder: 2, isActive: true }], { transaction: tx })
+    expect(Recipe.bulkCreate).toHaveBeenCalledWith([{ productId: 10, rawMaterialId: 8, percentage: null, poundsPerBox: "12.000000", displayOrder: 2, isActive: true }], { transaction: tx })
     expect(Ingredient.bulkCreate).toHaveBeenCalledWith([{ productId: 10, ingredientId: 9, grams: "1.234", referenceNetWeightGrams: "500.00", displayOrder: 3, isActive: true }], { transaction: tx })
     for (const model of materials) {
         const original = mock(model.findAll).mock.results[0].value
@@ -113,20 +114,10 @@ test.each([Translation, Recipe, Ingredient, ...materials])("any child write fail
     await expect(duplicateProduct(1, input)).rejects.toThrow("child failure")
     expect(committed).toEqual([]); expect(written).toEqual([])
 })
-test("B4 copies logistics and active materials into another presentation without touching the product/image", async () => {
-    await productVariantService.duplicate(4, { skuCode: "OTHER", presentationId: 6 })
-    expect(Variant.create).toHaveBeenCalledWith({ productId: 1, skuCode: "OTHER", presentationId: 6, boxesPerPallet: 125, bagsPerBox: 6, unitsPerIntermediatePackage: 3, usesPalletKit: false, defaultFulfillmentRoute: "direct" }, { transaction: tx })
-    expect(Product.create).not.toHaveBeenCalled(); expect(source.imageUrl).toContain("original.png")
-    for (const model of materials) expect(model.bulkCreate).toHaveBeenCalledTimes(1)
-})
-test.each([{}, { presentationId: 5 }])("B4 preserves one SKU per product/presentation", async changes => {
-    await expect(productVariantService.duplicate(4, { skuCode: "OTHER", ...changes })).rejects.toMatchObject({ statusCode: 409, key: "errors.product_variant_presentation_already_used" })
+test("un producto = un SKU: otro SKU en el mismo producto se rechaza con su código actual", async () => {
+    await expect(productVariantService.createProductVariant({ productId: 1, skuCode: "OTHER", presentationId: 6, boxesPerPallet: 125, bagsPerBox: 6 } as never))
+        .rejects.toMatchObject({ statusCode: 409, key: "errors.product_single_sku", params: { skuCode: "OLD" } })
     expect(Variant.create).not.toHaveBeenCalled()
-})
-test("B4 rolls back material errors", async () => {
-    mock(Pallet.bulkCreate).mockRejectedValueOnce(new Error("last write"))
-    await expect(productVariantService.duplicate(4, { skuCode: "OTHER", presentationId: 6 })).rejects.toThrow("last write")
-    expect(committed).toEqual([])
 })
 test("strict request contracts reject injected product/image/material fields and keep the 120 character limit", () => {
     expect(duplicateProductSchema.parse(input)).toEqual(input)
@@ -134,4 +125,5 @@ test("strict request contracts reject injected product/image/material fields and
     expect(duplicateProductSchema.safeParse({ ...input, displayName: "x".repeat(121) }).success).toBe(false)
     expect(duplicateProductVariantSchema.safeParse({ skuCode: "NEW", productId: 9 }).success).toBe(false)
     expect(duplicateProductVariantSchema.safeParse({ skuCode: "NEW" }).success).toBe(true)
+    expect(duplicateProductSchema.safeParse({ ...input, variants: [...input.variants, { fromVariantId: 5, skuCode: "NEW2" }] }).success).toBe(false)
 })

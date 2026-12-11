@@ -38,6 +38,7 @@ import { ContentLanguage, DEFAULT_CONTENT_LANGUAGE, pickTranslatedName } from ".
 import { toDecimal, sumMoney } from "../../../shared/utils/money.util"
 import { normalizeOptionGroup } from "../../../shared/utils/optionGroup.util"
 import Decimal from "decimal.js"
+import { displayPounds, hasPounds, recipePoundsCheck, recipeRowPercentage } from "../../../shared/utils/recipePounds.util"
 import {
     assertFixedPackaging,
     assertPackagingQuantity,
@@ -73,12 +74,14 @@ export type { QuoteCalculation }
 type QuoteAuthor = { salespersonId: number } | { createdByUserId: number }
 export type AdminQuoteInput = CalculateQuoteInput & { order: QuoteOrderIdentity }
 
-// Receta del producto: el % de cada materia prima lo fija el admin
-// (ProductRawMaterial.percentage) y el cliente nunca puede alterarlo. Si el producto no tiene ninguna materia prima activa todavía, se devuelve $0 sin exigir peso
-// neto ni que sume 100, para no romper variantes cuya receta aún no está cargada.
+// Receta del producto, fijada por el admin; el cliente nunca puede alterarla. Desde 2026-12-10 cada fila guarda sus
+// LIBRAS POR CAJA (como la fórmula del sistema de Legumex) y el % del peso neto se deriva sin redondear con el SKU
+// cotizado (recipeRowPercentage); filas anteriores conservan su %. Sin materias primas activas se devuelve $0 sin
+// exigir peso neto ni que cuadre, para no romper variantes cuya receta aún no está cargada.
 function buildFixedPercentageRawMaterials(
     productRawMaterials: ProductRawMaterial[],
     netWeightGrams: number,
+    bagsPerBox: number,
     totalUnits: number,
     language: ContentLanguage
 ): RawMaterialLine[] {
@@ -93,10 +96,11 @@ function buildFixedPercentageRawMaterials(
 
     let percentageTotal = new Decimal(0)
     const rawMaterials: RawMaterialLine[] = productRawMaterials.map(productRawMaterial => {
-        const percentage = toDecimal(productRawMaterial.percentage ?? 0)
+        const percentage = recipeRowPercentage(productRawMaterial, bagsPerBox, netWeightGrams)
+        if (!percentage) throw new AppError(422, "errors.presentation_missing_net_weight")
         percentageTotal = percentageTotal.plus(percentage)
 
-        return buildPercentageRawMaterialLine(
+        const line = buildPercentageRawMaterialLine(
             productRawMaterial.rawMaterialId,
             productRawMaterial.usedRawMaterial,
             percentage,
@@ -105,14 +109,18 @@ function buildFixedPercentageRawMaterials(
             totalUnitsDecimal,
             language
         )
+        return hasPounds(productRawMaterial) ? { ...line, poundsPerBox: Number(productRawMaterial.poundsPerBox) } : line
     })
 
-    // Autoritativo (a diferencia del techo "blando" de productRawMaterial.service.ts, que solo
-    // evita GUARDAR una receta que ya se pase de 100 mientras se arma fila por fila): acá SÍ debe
-    // sumar 100 exacto (± tolerancia) porque se está cotizando de verdad. Clave de error distinta
-    // a la del mix a la medida a propósito -- el significado para quien lo lee es otro ("este
-    // producto está mal configurado", no "tu mezcla no cuadra").
+    // Autoritativo: acá SÍ debe cuadrar (± tolerancia) porque se está cotizando de verdad. Receta en libras: la
+    // suma debe dar el peso de la caja; el mensaje lo dice en libras. Receta anterior: los % deben sumar 100.
     if (percentageTotal.minus(100).abs().greaterThan(MIX_PERCENTAGE_TOLERANCE)) {
+        if (productRawMaterials.some(hasPounds)) {
+            const check = recipePoundsCheck(productRawMaterials, bagsPerBox, netWeightGrams)
+            throw new AppError(422, "errors.fixed_recipe_pounds_must_match_box", {
+                totalPounds: displayPounds(check.totalPounds), boxPounds: displayPounds(check.boxPounds ?? new Decimal(0)),
+            })
+        }
         throw new AppError(422, "errors.fixed_recipe_percentage_must_total_100", { percentageTotal: percentageTotal.toDecimalPlaces(2).toNumber() })
     }
 
@@ -227,7 +235,7 @@ function buildRawMaterialLines(
     totalUnits: number,
     language: ContentLanguage
 ): RawMaterialLine[] {
-    return buildFixedPercentageRawMaterials(variant.parentProduct?.productRawMaterials ?? [], variantNetWeightGrams(variant), totalUnits, language)
+    return buildFixedPercentageRawMaterials(variant.parentProduct?.productRawMaterials ?? [], variantNetWeightGrams(variant), variant.bagsPerBox, totalUnits, language)
 }
 
 // Ingredientes agregados (sal, azúcar...) -- fijados por el admin, el cliente nunca los toca, el
@@ -487,6 +495,7 @@ interface QuotableFixedRawMaterial {
     rawMaterialId: number
     displayName: string
     percentage: number
+    poundsPerBox?: number
 }
 
 interface QuotableProduct {
@@ -596,13 +605,17 @@ async function listQuotableProducts(language: ContentLanguage = DEFAULT_CONTENT_
             clientName: plain.client?.name ?? null,
             // El cliente no puede editar la receta, pero sí debe ver qué está cotizando --
             // ver comentario de QuotableFixedRawMaterial arriba.
-            fixedRecipe: (plain.productRawMaterials ?? []).map((productRawMaterial: ProductRawMaterial) => ({
-                rawMaterialId: productRawMaterial.rawMaterialId,
-                displayName: pickTranslatedName(productRawMaterial.usedRawMaterial?.displayName ?? "", productRawMaterial.usedRawMaterial?.translations, language),
-                percentage: productRawMaterial.percentage !== null && productRawMaterial.percentage !== undefined
-                    ? Number(productRawMaterial.percentage)
-                    : 0
-            })),
+            // Receta en libras: el % se muestra con el SKU del producto (un producto = un SKU, 2026-12-10).
+            fixedRecipe: (plain.productRawMaterials ?? []).map((productRawMaterial: ProductRawMaterial) => {
+                const sku = plain.productVariants?.[0]
+                const percentage = recipeRowPercentage(productRawMaterial, sku?.bagsPerBox, sku?.sizePresentation?.netWeightGrams)
+                return {
+                    rawMaterialId: productRawMaterial.rawMaterialId,
+                    displayName: pickTranslatedName(productRawMaterial.usedRawMaterial?.displayName ?? "", productRawMaterial.usedRawMaterial?.translations, language),
+                    percentage: percentage ? percentage.toDecimalPlaces(2).toNumber() : 0,
+                    ...(hasPounds(productRawMaterial) ? { poundsPerBox: Number(productRawMaterial.poundsPerBox) } : {}),
+                }
+            }),
             variants: (plain.productVariants ?? []).map((variant: ProductVariant) => ({
                 id: variant.id,
                 defaultDeliveryTerm: variant.defaultDeliveryTerm ?? "exw",

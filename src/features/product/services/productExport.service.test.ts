@@ -10,7 +10,7 @@ function fixture(): ProductExportData {
         products: [{ id: 1, displayName: "=Fruit", subCategoryId: 2, clientId: 3, isActive: false, isOrganic: true, additionalCostPerUnit: "0.0123" }],
         translations: [{ id: 1, productId: 1, language: "en", displayName: "Fruit mix" }],
         variants: [{ id: 10, productId: 1, skuCode: "000123", presentationId: 4, boxesPerPallet: 40, bagsPerBox: 6, unitsPerIntermediatePackage: 12, isActive: false }],
-        recipes: [{ id: 11, productId: 1, rawMaterialId: 5, percentage: "40.00", isActive: false }],
+        recipes: [{ id: 11, productId: 1, rawMaterialId: 5, poundsPerBox: "7.500000", percentage: "40.00", isActive: false }],
         ingredients: [{ id: 12, productId: 1, ingredientId: 6, grams: "1.234", referenceNetWeightGrams: "500", isActive: true }],
         unitMaterials: [{ id: 13, productVariantId: 10, packagingId: 7, quantityPerUnit: "2.50", optionGroupId: 9, optionGroup: "Bag", isDefault: true, isActive: true }, { id: 14, productVariantId: 10, packagingId: 8, quantityPerUnit: 1, optionGroupId: 9, isDefault: false, isActive: false }],
         intermediateMaterials: [{ id: 15, productVariantId: 10, packagingId: 7, isActive: true }],
@@ -36,7 +36,8 @@ it("exports all configurations, inactive alternatives, precise costs and text co
     expect(reopened.getWorksheet("Productos")!.getCell("L2").value).toBe(false)
     expect(reopened.getWorksheet("Productos")!.getRow(1).values as string[]).not.toContain("Personalizable / Customizable")
     expect(reopened.getWorksheet("Variantes")!.getCell("D2").value).toBe("000123")
-    expect(reopened.getWorksheet("Materias primas")!.getCell("K2").value).toBe(40)
+    expect(reopened.getWorksheet("Materias primas")!.getCell("K2").value).toBe(7.5)
+    expect(reopened.getWorksheet("Materias primas")!.getCell("L2").value).toBe(40)
     expect(reopened.getWorksheet("Ingredientes")!.getCell("K2").value).toBe(1.234)
     expect(reopened.getWorksheet("Materias primas")!.getCell("A2").value).toBe("000123")
     expect(reopened.getWorksheet("Materias primas")!.getCell("B2").value).toBe("500 g")

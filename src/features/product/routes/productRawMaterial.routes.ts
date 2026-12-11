@@ -1,5 +1,4 @@
 import { Router } from "express"
-import multer from "multer"
 import { productRawMaterialController } from "../controllers/productRawMaterial.controller"
 import { validate } from "../../../shared/middlewares/validate"
 import { authenticate } from "../../../shared/middlewares/authenticate"
@@ -8,18 +7,10 @@ import { createProductRawMaterialSchema, updateProductRawMaterialSchema, product
 
 const productRawMaterialRouter = Router()
 
-const upload = multer({
-    storage: multer.memoryStorage(),
-    limits: { fileSize: 5 * 1024 * 1024 },
-})
-
 productRawMaterialRouter.use(authenticate)
 
 productRawMaterialRouter.get("/", authorize("products:view"), productRawMaterialController.index)
-// Carga masiva de Recetas -- ANTES de /:id. Mismo permiso que el CRUD de filas de
-// receta (products:edit).
-productRawMaterialRouter.get("/bulk-import/template", authorize("products:edit"), productRawMaterialController.downloadTemplate)
-productRawMaterialRouter.post("/bulk-import", authorize("products:edit"), upload.single("file"), productRawMaterialController.bulkImport)
+// Las recetas se cargan en la hoja "Fórmula" del libro de productos (libras por caja, 2026-12-10).
 
 productRawMaterialRouter.get("/:id", authorize("products:view"), validate(productRawMaterialIdParamSchema, "params"), productRawMaterialController.show)
 productRawMaterialRouter.post("/", authorize("products:edit"), validate(createProductRawMaterialSchema), productRawMaterialController.store)

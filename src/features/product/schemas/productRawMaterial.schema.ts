@@ -1,11 +1,14 @@
 import z from "zod"
 import { decimalInput } from "../../../shared/schemas/decimalInput.schema"
 
+// Recetas de productos definidos por CAJA y en LIBRAS (2026-12-10): ya no se captura el %, se deriva con el SKU.
+// DECIMAL(14,6): más de 6 decimales se rechaza en lugar de redondearse en silencio.
+export const poundsPerBoxInput = decimalInput({ scale: 6, max: 99_999, positive: true })
+
 const productRawMaterialShape = {
     productId: z.number().int().positive(),
     rawMaterialId: z.number().int().positive(),
-    // DECIMAL(5,2): 0.12345 % se guardaba 0.12 % (USD 3.45 menos cada 1,000 lb a USD 100/lb); ahora se rechaza.
-    percentage: decimalInput({ scale: 2, max: 100, positive: true }),
+    poundsPerBox: poundsPerBoxInput,
     displayOrder: z.number().int().optional(),
 }
 

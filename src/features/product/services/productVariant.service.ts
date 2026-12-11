@@ -13,7 +13,6 @@ import Product from "../models/Product.model"
 import ProductVariantUnitMaterial from "../models/ProductVariantUnitMaterial.model"
 import ProductVariantIntermediateMaterial from "../models/ProductVariantIntermediateMaterial.model"
 import type { DuplicateProductVariantInput } from "../schemas/productDuplication.schema"
-import { withMaterialWriteTransaction } from "./materialWriteTransaction"
 
 async function listProductVariants(): Promise<ProductVariant[]> {
     return ProductVariant.findAll({ where: { isActive: true }, order: NEWEST_FIRST })
@@ -75,9 +74,17 @@ async function productSupplyRoute(productId: number, transaction?: Transaction):
     return product?.supplyRoute ?? null
 }
 
+// Un producto = un SKU con su propia fórmula (decisión del dueño 2026-12-10): la receta se guarda en libras por
+// caja y solo cuadra con el peso de UNA caja. Otra presentación = otro producto (se puede duplicar el producto).
+async function assertProductHasNoSku(productId: number, transaction?: Transaction): Promise<void> {
+    const existing = await ProductVariant.findOne({ where: { productId, isActive: true }, attributes: ["id", "skuCode"], ...(transaction ? { transaction } : {}) })
+    if (existing) throw new AppError(409, "errors.product_single_sku", { skuCode: existing.skuCode })
+}
+
 async function createProductVariant(rawInput: CreateProductVariantInput, transaction?: Transaction): Promise<ProductVariant> {
     const supplyRoute = await productSupplyRoute(rawInput.productId, transaction)
     const input = supplyRoute ? { ...rawInput, defaultFulfillmentRoute: supplyRoute } : rawInput
+    await assertProductHasNoSku(input.productId, transaction)
     await assertSkuCodeIsUnique(input.skuCode, undefined, transaction)
     await assertPresentationNotAlreadyUsed(input.productId, input.presentationId, undefined, transaction)
     await assertDirectRouteAllowed(input.productId, input.defaultFulfillmentRoute ?? "direct", transaction)
@@ -107,16 +114,6 @@ export async function copyProductVariant(source: ProductVariant, productId: numb
     if (intermediate.length) await ProductVariantIntermediateMaterial.bulkCreate(intermediate, { transaction })
     if (pallet.length) await ProductVariantPalletMaterial.bulkCreate(pallet, { transaction })
     return copy
-}
-
-async function duplicate(id: number, input: DuplicateProductVariantInput): Promise<ProductVariant> {
-    return withMaterialWriteTransaction(async transaction => {
-        const source = await ProductVariant.findOne({ where: { id, isActive: true }, transaction, lock: transaction.LOCK.SHARE })
-        if (!source) throw new NotFoundError("ProductVariant", id)
-        const product = await Product.findOne({ where: { id: source.productId, isActive: true }, transaction, lock: transaction.LOCK.SHARE })
-        if (!product) throw new NotFoundError("Product", source.productId)
-        return copyProductVariant(source, source.productId, input, transaction)
-    })
 }
 
 async function updateProductVariant(id: number, rawInput: UpdateProductVariantInput): Promise<ProductVariant> {
@@ -162,5 +159,4 @@ export const productVariantService = {
     createProductVariant,
     updateProductVariant,
     deleteProductVariant,
-    duplicate,
 }

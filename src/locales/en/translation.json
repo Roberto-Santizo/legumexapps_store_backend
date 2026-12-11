@@ -152,8 +152,6 @@
     "subcategory_image_invalid": "Select a valid PNG, JPG or WEBP image.",
     "subcategory_image_too_large": "The image exceeds the 5 MB limit.",
     "product_variant_skucode_already_exists": "SKU {{skuCode}} already exists (including inactive variants).",
-    "bulk_import_product_group_required": "Product group is required.",
-    "bulk_import_product_group_inconsistent": "Group {{group}} has inconsistent {{field}}; compare with row {{firstRow}}.",
     "bulk_import_unknown_product_sku": "SKU {{skuCode}} does not resolve to an active variant and product.",
     "not_found": "{{resource}} with id {{id}} was not found",
     "unique_constraint": "The resource already exists",
@@ -453,7 +451,33 @@
     "packaging_cost_update_unknown_code": "There is no packaging material with code \"{{code}}\". Do not change the Code in the downloaded file.",
     "packaging_cost_update_inactive": "Material {{code}} is inactive. Activate it before updating its costs or remove the row.",
     "packaging_cost_update_unit_cost_required": "Tier 1 cost of material {{code}} is required.",
-    "packaging_cost_update_changed": "Costs changed since the preview (another user edited them or the file is different). Review the preview again."
+    "packaging_cost_update_changed": "Costs changed since the preview (another user edited them or the file is different). Review the preview again.",
+    "product_raw_material_pounds_required": "Enter the pounds per box for this raw material.",
+    "product_raw_material_pounds_ceiling_exceeded": "The recipe would total {{totalPounds}} lb and the box weighs {{boxPounds}} lb. Adjust this or another raw material before saving.",
+    "fixed_recipe_pounds_must_match_box": "This product has a misconfigured recipe: it totals {{totalPounds}} lb and the box weighs {{boxPounds}} lb. Contact the administrator to fix it.",
+    "product_single_sku": "This product already has its SKU ({{skuCode}}). Each product has a single SKU with its own formula: for another presentation, create or duplicate the product.",
+    "product_formula_import": {
+      "formula": "Do not use Excel formulas in the Formula sheet; type the value.",
+      "sku_required": "The SKU is missing.",
+      "code_required": "The line code is missing.",
+      "quantity_required": "The quantity per box is missing.",
+      "quantity_positive": "The quantity per box must be a number greater than 0 (received: {{value}}).",
+      "boolean": "Default must be SI or NO.",
+      "unknown_sku": "SKU {{sku}} is not in this file's Productos sheet.",
+      "duplicate_code": "Code {{code}} is already in this SKU's formula (row {{firstRow}}).",
+      "ambiguous_code": "Code {{code}} exists as both a raw material and a packaging material; fix it in the catalog.",
+      "inactive_raw_material": "Raw material {{code}} is inactive.",
+      "raw_material_group": "A raw material has no Option group or Default.",
+      "pallet_kit_skipped": "{{code}} is skipped: pallet, corner boards and stretch come from the pallet kit.",
+      "unit_quantity": "{{quantity}} per box divided by {{units}} units per box does not give a per-unit quantity with at most 2 decimals.",
+      "box_quantity": "Box {{code}} is 1 per box.",
+      "catalog_difference": "{{code}}: the formula says {{quantity}} per box and the catalog has {{catalog}}; the formula's is used.",
+      "source_code": "{{code}} is a source raw material (fresh fruit): use the repacking formula with its processed raw material (PCS/PCI).",
+      "unknown_code": "Code {{code}} is neither a raw material nor a packaging material. If it is energy or another cost, remove the line.",
+      "no_raw_materials": "The formula for SKU {{sku}} has no raw material.",
+      "pounds_not_box_weight": "The formula for SKU {{sku}} adds up to {{totalPounds}} lb of raw material and the box weighs {{boxPounds}} lb.",
+      "formula_missing": "SKU {{sku}} has no formula in the Formula sheet; set up its recipe and packaging on screen afterwards."
+    }
   },
   "quoteReview": {
     "email": {
@@ -615,15 +639,15 @@
   },
   "initialProductImport": {
     "instructions": {
-      "sheets": "One row per variant in Productos y Variantes; one row per material in Materiales de Empaque. SKU links the sheets.",
-      "references": "Creates only: SKU must be new and present in sheet one. Packaging code, presentation, client and subcategory must exist and be active; category is required and the subcategory must belong to it. Imported products are created as non-organic. The Organic column in older templates is ignored. Use individual creation or editing to register an organic product.",
-      "groups": "Product group links variants; repeat product fields consistently. Option group must exist: grouped materials require YES/NO and exactly one YES per SKU/group; fixed materials leave group and default blank.",
-      "rules": "Each material's level and type come from its packaging code (what the material is used for); there is no type column. Unit packaging: POR UNIDAD and a positive quantity; blank = 1; multiple labels per unit are supported. Pallet materials (box, corner, pallet, stretch): leave basis/quantity blank and the catalog consumption is used.",
-      "other": "OTHER pallet material: enter POR CAJA/POR PALLET and a positive quantity with at most two decimal places, unless the catalog already has its consumption.",
-      "intermediate": "Intermediate packaging requires units per intermediate package on the variant; basis/quantity blank. Existing calculation is preserved.",
-      "compatibility": "Sheet two is optional; legacy single-sheet files still work. Maximum 5 MB, 5000 variants and 1000 materials. Do not use formulas.",
-      "catalog": "Specific materials only; materials/groups are not created and catalog defaults are not changed. Fixed rules must match the catalog. Only an OTHER material allows its own explicit rule. Older templates with TIPO DE MATERIAL still work. Pallet alternatives in a group share consumption.",
-      "after": "Validate both sheets and review preview before confirmation. Everything is created in one transaction; any error cancels everything. Configure images, recipes and ingredients afterward."
+      "sheets": "Productos sheet: one row per product with its single SKU (one product = one SKU with its own formula). Fórmula sheet: one row per line of your system's formula. The SKU links both sheets.",
+      "references": "Create only: the SKU must be new. Presentation, client, category and subcategory must exist and be active; the subcategory must belong to the category. Imported products are created as non-organic; the recipe accepts organic and non-organic raw materials together.",
+      "groups": "Option group (optional, only for alternative packaging such as two bags): must exist; with a group write SI/NO in Default and exactly one SI per SKU and group. Without a group leave both empty.",
+      "rules": "Quantity per box: raw material in pounds per box; bag or bottle in units per box (divided by Units per box); box always 1; label or other OTRO material, its quantity per box. The code decides what each line is.",
+      "other": "Each SKU's recipe must add up to its box weight: Units per box × presentation weight (6 × 3 lb = 18 lb), within 0.5 %. Each raw material's % is calculated automatically.",
+      "intermediate": "Intermediate packaging: needs Units per intermediate package on the product; its formula quantity is not used.",
+      "compatibility": "The Fórmula sheet is optional: without it only the products are created. Maximum 5 MB, 5000 products and 10000 formula lines. Do not use Excel formulas. The Description column is for reference only.",
+      "catalog": "Pallet, corner boards and stretch come from the pallet kit: they are skipped with a warning. Codes that are neither raw material nor packaging (energy) are errors: remove them. Fresh fruit (MP…) is not loaded: use the repacking formula with the processed raw material.",
+      "after": "Review the preview before confirming. Everything is created in one transaction; any error cancels everything. Images and ingredients are set up afterwards."
     }
   }
 }

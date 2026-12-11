@@ -8,12 +8,12 @@ import type { SetupInput, SetupRawMaterial, SetupVariant } from "./productSetup.
 afterEach(() => jest.restoreAllMocks())
 afterAll(async () => sequelize.close())
 
-const plant: SetupRawMaterial = { id: 1, rawMaterialId: 10, code: "PCS-PIN", displayName: "Piña trozo congelada", percentage: 60, origin: "plant", isActive: true,
+const plant: SetupRawMaterial = { id: 1, rawMaterialId: 10, code: "PCS-PIN", displayName: "Piña trozo congelada", poundsPerBox: null, percentage: 60, origin: "plant", isActive: true,
     transformation: { id: 5, revision: 3, sourceCode: "PIN-F", sourceName: "Piña fresca" } }
-const imported: SetupRawMaterial = { id: 2, rawMaterialId: 11, code: "PCI-PIN", displayName: "Piña importada", percentage: 40, origin: "imported", isActive: true, transformation: null }
+const imported: SetupRawMaterial = { id: 2, rawMaterialId: 11, code: "PCI-PIN", displayName: "Piña importada", poundsPerBox: null, percentage: 40, origin: "imported", isActive: true, transformation: null }
 
 function variant(overrides: Partial<SetupVariant> = {}): SetupVariant {
-    return { id: 1, skuCode: "SKU-1", presentation: { id: 3, displayLabel: "Bolsa 1 lb", netWeightGrams: 453.59 }, defaultFulfillmentRoute: "warehouse",
+    return { id: 1, skuCode: "SKU-1", presentation: { id: 3, displayLabel: "Bolsa 1 lb", netWeightGrams: 453.59 }, bagsPerBox: 10, defaultFulfillmentRoute: "warehouse",
         fulfillmentRoute: "warehouse", fulfillmentSource: "sku", packaging: { unit: 1, intermediate: 1, pallet: 0, usesPalletKit: true },
         repacking: { status: "ready", templateCode: "REEMP", templateName: "Reempaque", capacityLbPerHour: 1200, valueUsdPerPound: 0.01, isProvisional: true, general: true },
         ...overrides }
@@ -26,10 +26,11 @@ function input(overrides: Partial<SetupInput> = {}): SetupInput {
 
 const step = (setup: ReturnType<typeof computeProductSetup>, key: string) => setup.steps.find(row => row.key === key)!
 
-test("a fresh draft points to the raw material step and is not complete", () => {
+test("a fresh draft points to the presentation step (it comes before the recipe) and is not complete", () => {
     const setup = computeProductSetup(input({ rawMaterials: [], variants: [] }))
     expect(setup.complete).toBe(false)
-    expect(setup.currentStep).toBe("rawMaterials")
+    expect(setup.currentStep).toBe("presentation")
+    expect(setup.steps.map(row => row.key)).toEqual(["product", "presentation", "rawMaterials", "ingredients", "packaging", "repacking", "summary"])
     expect(step(setup, "rawMaterials").issues).toEqual([{ code: "no_raw_materials" }])
     expect(step(setup, "presentation").issues).toEqual([{ code: "no_sku" }])
     expect(step(setup, "packaging").status).toBe("pending")
@@ -59,7 +60,33 @@ test("a PCT product skips repacking and rejects imported raw materials", () => {
 test("recipe must sum 100 % within the quote tolerance", () => {
     const setup = computeProductSetup(input({ rawMaterials: [{ ...plant, percentage: 60 }] }))
     expect(step(setup, "rawMaterials").issues).toEqual([{ code: "percentage_not_100", total: 60 }])
-    expect(computeProductSetup(input({ rawMaterials: [{ ...plant, percentage: 99.6 }] })).steps[1].status).toBe("done")
+    expect(step(computeProductSetup(input({ rawMaterials: [{ ...plant, percentage: 99.6 }] })), "rawMaterials").status).toBe("done")
+})
+
+describe("receta por caja en libras", () => {
+    // 10 unidades × 1 lb exacta = caja de 10 lb.
+    const box = variant({ presentation: { id: 3, displayLabel: "Bolsa 1 lb", netWeightGrams: 453.59237 }, bagsPerBox: 10 })
+    const pounds = (lb: number, row: SetupRawMaterial) => ({ ...row, poundsPerBox: lb, percentage: lb * 10 })
+
+    test("cuadra cuando la suma de libras da el peso de la caja (mezcla orgánico y no orgánico se acepta)", () => {
+        const setup = computeProductSetup(input({ rawMaterials: [pounds(6, plant), pounds(4, imported)], variants: [box] }))
+        expect(step(setup, "rawMaterials")).toMatchObject({ status: "done", issues: [] })
+    })
+
+    test("dice cuántas libras suma y cuánto pesa la caja cuando no cuadra", () => {
+        const setup = computeProductSetup(input({ rawMaterials: [pounds(6, plant), pounds(3.5, imported)], variants: [box] }))
+        expect(step(setup, "rawMaterials").issues).toEqual([{ code: "pounds_not_box_weight", sku: "SKU-1", totalPounds: 9.5, boxPounds: 10 }])
+    })
+
+    test("acepta la misma tolerancia que la cotización (0.5 % del peso de la caja)", () => {
+        const setup = computeProductSetup(input({ rawMaterials: [pounds(6, plant), pounds(3.96, imported)], variants: [box] }))
+        expect(step(setup, "rawMaterials").status).toBe("done")
+    })
+
+    test("sin SKU pide primero la presentación", () => {
+        const setup = computeProductSetup(input({ rawMaterials: [pounds(10, plant)], variants: [] }))
+        expect(step(setup, "rawMaterials").issues).toEqual([{ code: "presentation_first" }])
+    })
 })
 
 test("each SKU needs a bag and pallet material (intermediate packaging is optional); missing repacking names the SKU", () => {

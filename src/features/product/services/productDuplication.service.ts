@@ -39,7 +39,7 @@ export async function duplicateProduct(id: number, input: DuplicateProductInput)
             ProductRawMaterial.findAll(options), ProductIngredient.findAll(options),
         ])
         if (translations.length) await ProductTranslation.bulkCreate(translations.map(row => ({ productId: copy.id, language: row.language, displayName: row.displayName })), { transaction })
-        const recipe = rawMaterials.filter(row => row.isActive).map(row => ({ productId: copy.id, rawMaterialId: row.rawMaterialId, percentage: row.percentage, displayOrder: row.displayOrder, isActive: true }))
+        const recipe = rawMaterials.filter(row => row.isActive).map(row => ({ productId: copy.id, rawMaterialId: row.rawMaterialId, percentage: row.percentage, poundsPerBox: row.poundsPerBox, displayOrder: row.displayOrder, isActive: true }))
         const additions = ingredients.filter(row => row.isActive).map(row => ({ productId: copy.id, ingredientId: row.ingredientId, grams: row.grams, referenceNetWeightGrams: row.referenceNetWeightGrams, displayOrder: row.displayOrder, isActive: true }))
         if (recipe.length) await ProductRawMaterial.bulkCreate(recipe, { transaction })
         if (additions.length) await ProductIngredient.bulkCreate(additions, { transaction })

@@ -30,7 +30,7 @@ export async function getFixedProductDetails(id: number) {
             { model: SubCategory, as: "parentSubCategory", attributes: ["id", "displayName"],
                 include: [{ model: Category, as: "parentCategory", attributes: ["id", "displayName"] }] },
             { model: ProductRawMaterial, as: "productRawMaterials", separate: true,
-                attributes: ["id", "productId", "percentage", "isActive"], order: [["id", "DESC"]],
+                attributes: ["id", "productId", "percentage", "poundsPerBox", "isActive"], order: [["id", "DESC"]],
                 include: [{ model: RawMaterial, as: "usedRawMaterial",
                     attributes: ["id", "displayName", "code", "isActive", "ingredientType", "costPerUnit"], include: [unitInclude] }] },
             { model: ProductIngredient, as: "productIngredients", separate: true,

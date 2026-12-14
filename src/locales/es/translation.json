@@ -530,7 +530,8 @@
     "production_route_output_saved": "Ruta guardada y costo de la materia prima procesada actualizado.",
     "production_route_output_unchanged": "Sin cambios: la ruta y el costo ya estaban al día; no se creó una versión nueva.",
     "production_import_completed": "Producción cargada: orígenes, rendimientos, rutas y transformaciones guardados con su costo por libra.",
-    "packaging_costs_updated": "Se actualizaron los costos de {{count}} materiales de empaque."
+    "packaging_costs_updated": "Se actualizaron los costos de {{count}} materiales de empaque.",
+    "unprocessed_raw_materials_bulk_saved": "Materias primas de origen guardadas: {{created}} creadas, {{updated}} actualizadas, {{recalculated}} transformaciones recalculadas."
   },
   "resources": {
     "LaborTemplate": "Plantilla laboral",

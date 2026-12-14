@@ -1,4 +1,5 @@
 jest.mock("../../../config/env", () => ({ env: { jwtSecret: "test-secret", jwtExpiresIn: "1h" } }))
+jest.mock("../services/sourceBulkUpdate.service", () => ({ sourceBulkUpdateService: { exportWorkbook: jest.fn(), preview: jest.fn(), confirm: jest.fn() } }))
 jest.mock("../services/unprocessedRawMaterial.service", () => ({ unprocessedRawMaterialService: {
     list: jest.fn(), get: jest.fn(), create: jest.fn(), update: jest.fn(),
 } }))

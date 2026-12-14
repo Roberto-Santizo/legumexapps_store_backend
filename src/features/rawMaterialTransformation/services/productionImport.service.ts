@@ -32,14 +32,14 @@ const label = (columns: { key: string; header: string }[], key: string) => colum
 
 // Un origen, rendimiento o ruta en su propio savepoint: si falla, su error se anota en su fila y el resto sigue
 // validándose en la misma transacción (así la vista previa muestra todos los problemas de una vez).
-async function inSavepoint<T>(transaction: Transaction, run: (savepoint: Transaction) => Promise<T>): Promise<{ value: T } | { error: AppError | ZodError }> {
+export async function inSavepoint<T>(transaction: Transaction, run: (savepoint: Transaction) => Promise<T>): Promise<{ value: T } | { error: AppError | ZodError }> {
     try { return { value: await sequelize.transaction({ transaction }, run) } }
     catch (error) {
         if (error instanceof AppError || error instanceof ZodError) return { error }
         throw error
     }
 }
-function reportError(issue: AddProductionIssue, sheet: Parameters<AddProductionIssue>[0], row: number, field: string, error: AppError | ZodError) {
+export function reportError(issue: AddProductionIssue, sheet: Parameters<AddProductionIssue>[0], row: number, field: string, error: AppError | ZodError) {
     if (error instanceof ZodError) { const { key, params } = zodIssueKey(error.issues[0]); issue(sheet, row, field, key, params); return }
     issue(sheet, row, field, error.key, error.params)
 }

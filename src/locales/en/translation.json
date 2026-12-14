@@ -530,7 +530,8 @@
     "production_route_output_saved": "Route saved and processed raw material cost updated.",
     "production_route_output_unchanged": "No changes: the route and cost were already up to date; no new version was created.",
     "production_import_completed": "Production loaded: sources, capacities, routes and transformations saved with their cost per pound.",
-    "packaging_costs_updated": "Costs of {{count}} packaging materials were updated."
+    "packaging_costs_updated": "Costs of {{count}} packaging materials were updated.",
+    "unprocessed_raw_materials_bulk_saved": "Source raw materials saved: {{created}} created, {{updated}} updated, {{recalculated}} transformations recalculated."
   },
   "resources": {
     "LaborTemplate": "Labor template",

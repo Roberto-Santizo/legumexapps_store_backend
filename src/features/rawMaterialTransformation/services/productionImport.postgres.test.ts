@@ -27,6 +27,8 @@ import { getLaborReference } from "./laborTemplateReference"
 import { productionImportService as service } from "./productionImport.service"
 import { buildProductionImportTemplate } from "./productionImportTemplate"
 import { productionRouteOutputService } from "./productionRouteOutput.service"
+import { sourceBulkUpdateService as sourceBulk } from "./sourceBulkUpdate.service"
+import { SOURCE_BULK_SHEETS } from "../constants/sourceBulkUpdate.constant"
 import { transformationConfigurationService as configurations } from "./transformationConfiguration.service"
 
 interface TestClient { connect(): Promise<void>; end(): Promise<void>; query(sql: string): Promise<{ rows: Record<string, unknown>[] }> }
@@ -180,5 +182,59 @@ integration("production workbook import — owned PostgreSQL", () => {
         await service.confirm(file, linked.previewHash, userId)
         expect(await RawMaterial.count()).toBe(1)
         expect(Number((await RawMaterial.findOne({ where: { code: "PINA-REC" } }))!.costPerUnit)).toBe(linked.routes[0].costPerPound)
+    })
+
+    // Carga masiva de Materias primas de origen (2026-12-14): Excel exportado → crear y actualizar con recálculo.
+    async function editedSources(edit: (sheet: ExcelJS.Worksheet) => void) {
+        const book = await loadWorkbookFromBuffer(await sourceBulk.exportWorkbook(), { requireStyles: true })
+        edit(book.getWorksheet(SOURCE_BULK_SHEETS.data)!)
+        return writeWorkbookToBuffer(book as ExcelJS.Workbook)
+    }
+
+    test("source bulk update: the untouched export changes nothing; a new row is created and a new cost recalculates its transformation", async () => {
+        const production = await workbook()
+        await service.confirm(production, (await service.plan(production, userId)).previewHash, userId)
+        const before = Number((await RawMaterial.findOne({ where: { code: "PINA-REC" } }))!.costPerUnit)
+
+        const untouched = await sourceBulk.preview(await sourceBulk.exportWorkbook(), userId)
+        expect([untouched.issues, untouched.unchanged, untouched.created, untouched.updated]).toEqual([[], 1, [], []])
+
+        const file = await editedSources(sheet => {
+            sheet.getCell("B2").value = "Piña MD2 campo"
+            sheet.getCell("D2").value = 0.15
+            sheet.addRow(["FRESA", "Fresa", "Fruta", 0.4, 62])
+        })
+        const preview = await sourceBulk.preview(file, userId)
+        expect(preview.issues).toEqual([])
+        expect(preview.created.map(row => row.code)).toEqual(["FRESA"])
+        expect(preview.updated).toHaveLength(1)
+        expect(preview.updated[0].fields.map(field => [field.field, field.before, field.after, field.warning])).toEqual([
+            ["displayName", "Piña MD2", "Piña MD2 campo", null], ["costPerPound", "0.12", "0.15", "large_change"],
+        ])
+        const [recalculated] = preview.updated[0].transformations
+        expect(recalculated.code).toBe("PINA-REC")
+        expect(recalculated.before).toBe(before)
+        expect(recalculated.after).toBeGreaterThan(before)
+        // La vista previa no guarda nada.
+        expect(Number((await UnprocessedRawMaterial.findOne({ where: { code: "PINA-MD2" } }))!.costPerPound)).toBe(0.12)
+        expect(await UnprocessedRawMaterial.count()).toBe(1)
+
+        expect(await sourceBulk.confirm(file, preview.previewHash, userId)).toEqual({ created: 1, updated: 1, unchanged: 0, recalculated: 1 })
+        const source = (await UnprocessedRawMaterial.findOne({ where: { code: "PINA-MD2" } }))!
+        expect([source.displayName, Number(source.costPerPound)]).toEqual(["Piña MD2 campo", 0.15])
+        expect(Number((await RawMaterial.findOne({ where: { code: "PINA-REC" } }))!.costPerUnit)).toBe(recalculated.after)
+        expect(Number((await UnprocessedRawMaterial.findOne({ where: { code: "FRESA" } }))!.yieldPercentage)).toBe(62)
+    })
+
+    test("source bulk update: a change after the preview asks to validate again and saves nothing", async () => {
+        const production = await workbook()
+        await service.confirm(production, (await service.plan(production, userId)).previewHash, userId)
+        const file = await editedSources(sheet => { sheet.getCell("E2").value = 50 })
+        const preview = await sourceBulk.preview(file, userId)
+        expect(preview.updated[0].fields.map(field => [field.field, field.percent])).toEqual([["yieldPercentage", 11.11]])
+        await UnprocessedRawMaterial.update({ costPerPound: 0.13 }, { where: { code: "PINA-MD2" } })
+        const error = await sourceBulk.confirm(file, preview.previewHash, userId).catch(caught => caught)
+        expect([error.statusCode, error.key]).toEqual([409, "errors.production_import_changed"])
+        expect(Number((await UnprocessedRawMaterial.findOne({ where: { code: "PINA-MD2" } }))!.yieldPercentage)).toBe(45)
     })
 })

@@ -73,7 +73,8 @@ export function isAmbiguousPercentFraction(cell: ExcelJS.Cell | undefined): bool
     return !writtenAsPercent
 }
 
-function readSheet<K extends string>(workbook: ExcelJS.Workbook, name: Sheet, columns: ProductionColumn<K>[], issue: AddProductionIssue): Row<K>[] {
+// ignoredHeaders: columnas solo de consulta (ya normalizadas) que trae un archivo exportado; no se leen.
+function readSheet<K extends string>(workbook: ExcelJS.Workbook, name: Sheet, columns: ProductionColumn<K>[], issue: AddProductionIssue, ignoredHeaders: string[] = []): Row<K>[] {
     const sheet = workbook.getWorksheet(name)
     if (!sheet) return []
     let dataRows = 0
@@ -82,7 +83,7 @@ function readSheet<K extends string>(workbook: ExcelJS.Workbook, name: Sheet, co
     const indexes = new Map<K, number>()
     sheet.getRow(1).eachCell((cell, index) => {
         const label = normalizeImportText(cell.text)
-        if (!label) return
+        if (!label || ignoredHeaders.includes(label)) return
         const column = columns.find(entry => normalizeImportText(entry.header) === label || entry.aliases?.includes(label))
         if (!column) { issue(name, 1, cell.text, "column"); return }
         if (indexes.has(column.key)) issue(name, 1, cell.text, "duplicateColumn")
@@ -111,12 +112,13 @@ function zodIssues(sheet: Sheet, row: number, field: string, error: { issues: Pa
     issue(sheet, row, field, key, params)
 }
 
-function parseSources(workbook: ExcelJS.Workbook, issue: AddProductionIssue): ParsedSource[] {
+// También la usa la actualización masiva de Materias primas de origen (misma hoja, mismas columnas).
+export function parseSources(workbook: ExcelJS.Workbook, issue: AddProductionIssue, ignoredHeaders: string[] = []): ParsedSource[] {
     const sheet = PRODUCTION_SHEETS.sources
     const label = (key: string) => header(SOURCE_COLUMNS, key)
     const seen = new Set<string>()
     const sources: ParsedSource[] = []
-    for (const row of readSheet(workbook, sheet, SOURCE_COLUMNS, issue)) {
+    for (const row of readSheet(workbook, sheet, SOURCE_COLUMNS, issue, ignoredHeaders)) {
         const line = row.row
         let valid = true
         const typeText = text(row, "ingredientType")

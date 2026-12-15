@@ -9,7 +9,7 @@ import LaborTemplateLine from "../models/LaborTemplateLine.model"
 import LaborTemplatePosition from "../models/LaborTemplatePosition.model"
 import LaborTemplateRevision from "../models/LaborTemplateRevision.model"
 import TransformationConfiguration from "../models/TransformationConfiguration.model"
-import TransformationLineCapacity from "../models/TransformationLineCapacity.model"
+import LineSkuCapacity from "../models/LineSkuCapacity.model"
 import RepackingCapacity from "../models/RepackingCapacity.model"
 import type { LaborRevisionSnapshot } from "../models/LaborTemplateRevision.model"
 import { saveLaborLineSchema, saveLaborTemplateSchema } from "../schemas/laborTemplate.schema"
@@ -159,7 +159,7 @@ async function get(id: number, revision?: number) {
 async function templateReferences(id: number) {
     const [routes, capacities, repacking] = await Promise.all([
         TransformationConfiguration.count({ where: { isActive: true, stages: { [Op.contains]: [{ templateId: id }] } } }),
-        TransformationLineCapacity.count({ where: { templateId: id, isActive: true } }),
+        LineSkuCapacity.count({ where: { templateId: id, isActive: true } }),
         RepackingCapacity.count({ where: { templateId: id, isActive: true } }),
     ])
     return { routeCount: routes, capacityCount: capacities + repacking }

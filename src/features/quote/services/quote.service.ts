@@ -338,7 +338,7 @@ async function calculateQuoteInSnapshot(input: CalculateQuoteInput, language: Co
     const { fulfillment, repacking, repackingCost } = await buildFulfillmentCost({
         skuDefault: variant.defaultFulfillmentRoute ?? "direct",
         hasImportedRawMaterial: (variant.parentProduct?.productRawMaterials ?? []).some(row => row.usedRawMaterial?.origin === "imported"),
-        presentationId: variant.presentationId, netWeightGrams: variantNetWeightGrams(variant), totalUnits, transaction,
+        presentationId: variant.presentationId, netWeightGrams: variantNetWeightGrams(variant), totalUnits, transaction, skuCode: variant.skuCode,
     })
     const processingCostTotal = sumMoney([...processingCosts.map(line => line.lineTotal), repackingCost])
     const deliveryTerm = input.deliveryTerm ?? variant.defaultDeliveryTerm ?? "exw"

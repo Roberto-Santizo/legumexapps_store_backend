@@ -104,14 +104,14 @@ suite("additive model synchronization on owned PostgreSQL", () => {
         const { db } = await fresh(), before = await rows(db, 'SELECT * FROM users')
         // Base "anterior": sin la tabla de rendimientos por línea, sin la columna de recuperación del origen
         // (y su CHECK), y con el CHECK de revisiones de una versión que no admitía 'line_capacity'.
-        await db.query('DROP TABLE "transformationLineCapacities"')
+        await db.query('DROP TABLE "lineSkuCapacities"')
         await db.query('ALTER TABLE "unprocessedRawMaterials" DROP COLUMN "yieldPercentage"')
         await db.query('ALTER TABLE "rawMaterialTransformationRevisions" DROP CONSTRAINT "rawMaterialTransformationRevisions_values_check"')
         await db.query(`ALTER TABLE "rawMaterialTransformationRevisions" ADD CONSTRAINT "rawMaterialTransformationRevisions_values_check" CHECK ("trigger" IN ('create','update'))`)
         await synchronizeSchema(db)
-        const checks = await rows(db, "SELECT conname, pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname IN ('transformationLineCapacities_values_check','unprocessedRawMaterials_yieldPercentage_check','rawMaterialTransformationRevisions_values_check') ORDER BY conname")
-        expect(checks.map(row => row.conname)).toEqual(["rawMaterialTransformationRevisions_values_check", "transformationLineCapacities_values_check", "unprocessedRawMaterials_yieldPercentage_check"])
-        expect(checks[0].definition).toContain("line_capacity")
+        const checks = await rows(db, "SELECT conname, pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname IN ('lineSkuCapacities_values_check','unprocessedRawMaterials_yieldPercentage_check','rawMaterialTransformationRevisions_values_check') ORDER BY conname")
+        expect(checks.map(row => row.conname)).toEqual(["lineSkuCapacities_values_check", "rawMaterialTransformationRevisions_values_check", "unprocessedRawMaterials_yieldPercentage_check"])
+        expect(checks[1].definition).toContain("line_capacity")
         expect(await rows(db, 'SELECT * FROM users')).toEqual(before)
         // Repetirlo no cambia nada.
         await synchronizeSchema(db)

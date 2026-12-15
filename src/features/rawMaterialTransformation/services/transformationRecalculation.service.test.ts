@@ -9,7 +9,7 @@ jest.mock("../models/RawMaterialTransformationRevision.model", () => ({ __esModu
 jest.mock("../models/TransformationConfiguration.model", () => ({ __esModule: true, default: { findByPk: jest.fn() } }))
 jest.mock("../models/TransformationExchangeRate.model", () => ({ __esModule: true, default: { findByPk: jest.fn() } }))
 jest.mock("../models/UnprocessedRawMaterial.model", () => ({ __esModule: true, default: { findByPk: jest.fn() } }))
-jest.mock("../models/TransformationLineCapacity.model", () => ({ __esModule: true, default: { findByPk: jest.fn() } }))
+jest.mock("../models/LineSkuCapacity.model", () => ({ __esModule: true, default: { findByPk: jest.fn() } }))
 
 import RawMaterial from "../../rawMaterial/models/RawMaterial.model"
 import LaborTemplate from "../models/LaborTemplate.model"
@@ -19,7 +19,7 @@ import RawMaterialTransformationRevision from "../models/RawMaterialTransformati
 import TransformationConfiguration from "../models/TransformationConfiguration.model"
 import TransformationExchangeRate from "../models/TransformationExchangeRate.model"
 import UnprocessedRawMaterial from "../models/UnprocessedRawMaterial.model"
-import TransformationLineCapacity from "../models/TransformationLineCapacity.model"
+import LineSkuCapacity from "../models/LineSkuCapacity.model"
 import type { OperationSnapshot } from "../schemas/transformationOperation.schema"
 import { recalculateAffectedTransformations } from "./transformationRecalculation.service"
 
@@ -128,37 +128,33 @@ describe("prepared triggers (not connected to any save yet)", () => {
 })
 
 describe("line capacity trigger", () => {
-    const trigger = { kind: "line_capacity" as const, capacityId: 9, sourceId: 3, templateId: 1, stage: "reception", previousCapacityLbPerHour: 20000, previousInputState: "raw_material" }
-    const capacity = (values: Record<string, unknown> = {}) => ({ id: 9, revision: 3, templateId: 1, stage: "reception", inputState: "raw_material", capacityLbPerHour: "10000.0000",
-        source: { code: "PIN-MD2" }, template: { code: "T1" }, ...values })
+    const trigger = { kind: "line_capacity" as const, capacityId: 9, templateId: 1, skuCode: "PCS", previousCapacityLbPerHour: 20000 }
+    const capacity = (values: Record<string, unknown> = {}) => ({ id: 9, revision: 3, templateId: 1, skuCode: "PCS", capacityLbPerHour: "10000.0000",
+        template: { code: "T1" }, ...values })
 
-    test("replaces lb/h only in the stages of that template and stage; cost, conversion and other lines stay", async () => {
+    test("replaces lb/h only in the stages of that template, measured in pounds of the output; cost and other lines stay", async () => {
         const row = transformation(5, "PCS-CUADRADO")
         m(RawMaterialTransformation.findAll).mockResolvedValue([row])
-        m(TransformationLineCapacity.findByPk).mockResolvedValue(capacity())
+        m(LineSkuCapacity.findByPk).mockResolvedValue(capacity())
         await recalculateAffectedTransformations(trigger, options)
         const written = row.update.mock.calls[0][0] as { operationSnapshot: OperationSnapshot; directLaborCostUsd: number }
         const [reception, washing] = written.operationSnapshot.stages
-        expect([reception.capacityLbPerHour, reception.baseCapacityLbPerHour, reception.equivalentLbPerHour, reception.hourlyCostGtq, reception.capacityId, reception.capacityRevision])
-            .toEqual([10000, 10000, 4500, "1454", 9, 3])
+        // El rendimiento de planta ya está en libras de la salida: estado de salida y conversión 100 %.
+        expect([reception.inputState, reception.capacityLbPerHour, reception.baseCapacityLbPerHour, reception.conversionPercentage, reception.equivalentLbPerHour,
+            reception.hourlyCostGtq, reception.capacityId, reception.capacityRevision]).toEqual(["trimmed", 10000, 10000, 100, 10000, "1454", 9, 3])
         expect([washing.capacityLbPerHour, washing.equivalentLbPerHour]).toEqual([20000, 9000])
-        // 1454/4500/8 + 800/9000/8
-        expect(written.directLaborCostUsd).toBe("0.0515")
+        // 1454/10000/8 + 800/9000/8
+        expect(Number(written.directLaborCostUsd)).toBeCloseTo(1454 / 10000 / 8 + 800 / 9000 / 8, 4)
         expect(RawMaterialTransformationRevision.create).toHaveBeenCalledWith(expect.objectContaining({
-            trigger: "line_capacity", reason: "Cambio de rendimiento de T1 (reception) con PIN-MD2: 20000 lb/h → 10000 lb/h",
-            triggerReference: expect.objectContaining({ capacityId: 9, previousCapacityLbPerHour: 20000, capacityLbPerHour: 10000 }),
+            trigger: "line_capacity", reason: "Cambio de rendimiento de T1 con el SKU PCS: 20000 lb/h → 10000 lb/h",
+            triggerReference: expect.objectContaining({ capacityId: 9, skuCode: "PCS", previousCapacityLbPerHour: 20000, capacityLbPerHour: 10000 }),
         }), { transaction })
-        // Solo transformaciones del mismo origen que usan esa plantilla en esa etapa.
+        // Solo transformaciones con ese SKU de salida que usan esa plantilla.
         const where = m(RawMaterialTransformation.findAll).mock.calls[0][0].where
-        expect(JSON.stringify(where[Object.getOwnPropertySymbols(where)[0]][0])).toBe(JSON.stringify({ unprocessedRawMaterialId: 3 }))
-    })
-
-    test("a measurement state that needs an own conversion the snapshot lacks rejects the whole change", async () => {
-        const row = transformation(5, "PCS-CUADRADO")
-        row.operationSnapshot.stages[0] = { ...row.operationSnapshot.stages[0], conversionPercentage: undefined as never }
-        m(RawMaterialTransformation.findAll).mockResolvedValue([row])
-        m(TransformationLineCapacity.findByPk).mockResolvedValue(capacity({ inputState: "washed" }))
-        await expect(recalculateAffectedTransformations(trigger, options)).rejects.toMatchObject({ key: "errors.transformation_recalculation_failed", params: { codes: "PCS-CUADRADO" } })
-        expect(row.update).not.toHaveBeenCalled()
+        const conditions = JSON.stringify(where[Object.getOwnPropertySymbols(where)[0]])
+        expect(conditions).toContain("targetCode")
+        expect(conditions).toContain("'PCS'")
+        expect(conditions).toContain('templateId')
+        expect(conditions).not.toContain("unprocessedRawMaterialId")
     })
 })

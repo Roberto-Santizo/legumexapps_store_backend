@@ -7,7 +7,7 @@ import {
 import type { ProductionColumn } from "../constants/productionImport.constant"
 
 export interface ProductionTemplateCatalog {
-    templates: { code: string; displayName: string; resourceType: string; lineName: string; shift: string }[]
+    templates: { code: string; lineCode: string; displayName: string; resourceType: string; lineName: string; shift: string }[]
     sources: { code: string; displayName: string; costPerPound: number; yieldPercentage: number | null }[]
     hasRate: boolean
 }
@@ -61,12 +61,12 @@ function instructions(workbook: ExcelJS.Workbook, catalog: ProductionTemplateCat
     const lines: [string, string][] = [
         ["", "Llene las hojas en este orden. Puede dejar vacía una hoja si ya tiene esos datos en el sistema."],
         ["1", "Orígenes: la materia prima tal como se compra, con su costo por libra y su recuperación (%)."],
-        ["2", "Rendimientos por línea: cuántas libras por hora procesa cada plantilla en cada etapa, para cada origen."],
+        ["2", "Rendimientos por línea: cuántas libras por hora de cada SKU saca cada línea (como el archivo de rendimientos de planta). El SKU es el código de salida de la ruta."],
         ["3", "Rutas: una fila por etapa. Las filas con el mismo Código de salida forman una ruta (origen → materia prima procesada)."],
         ["4", "Costos de transformación: flete y costos adicionales (empaques, otros) de cada ruta, una fila por concepto."],
         ["", ""],
         ["", "Reglas"],
-        ["•", "Todo se relaciona por código, nunca por nombre. Las plantillas deben existir y estar activas (vea la hoja Catálogo)."],
+        ["•", "Todo se relaciona por código, nunca por nombre. Las líneas y plantillas deben existir y estar activas (vea la hoja Catálogo); puede escribir el código de línea (1PIQ1A) o el de plantilla (MOD-1PIQ1A)."],
         ["•", "La mano de obra, el equipo y la energía NO se capturan: salen de las plantillas de cada etapa."],
         ["•", "Esta carga solo crea. Una fila idéntica a lo que ya existe se omite; si es distinta, se marca error: cámbiela en su pantalla."],
         ["•", "Un vacío no significa cero: escriba 0 donde no aplique (por ejemplo, el flete)."],
@@ -86,12 +86,12 @@ function instructions(workbook: ExcelJS.Workbook, catalog: ProductionTemplateCat
     const examples: [string, string[], string[][]][] = [
         [PRODUCTION_SHEETS.sources, SOURCE_COLUMNS.map(column => column.header), [["PINA-MD2", "Piña MD2 en campo", "Fruta", "0.12", "45"]]],
         [PRODUCTION_SHEETS.capacities, CAPACITY_COLUMNS.map(column => column.header), [
-            ["PINA-MD2", "MOD-1LMPRA", "Recorte", "Materia prima", "1800"],
-            ["PINA-MD2", "CONG-IQ1", "Túnel", "Recortado", "2500"],
+            ["1LNDTA", "PINA-CUB-IQF", "2200"],
+            ["1PIQ1A", "PINA-CUB-IQF", "2200"],
         ]],
         [PRODUCTION_SHEETS.routes, ROUTE_COLUMNS.map(column => column.header), [
-            ["PINA-CUB-IQF", "Piña en cubos IQF", "IQF pineapple chunks", "", "PINA-MD2", "Congelado", "Recorte", "MOD-1LMPRA", ""],
-            ["PINA-CUB-IQF", "", "", "", "", "", "Túnel", "CONG-IQ1", "100"],
+            ["PINA-CUB-IQF", "Piña en cubos IQF", "IQF pineapple chunks", "", "PINA-MD2", "Congelado", "Recorte", "1LNDTA"],
+            ["PINA-CUB-IQF", "", "", "", "", "", "Proceso", "1PIQ1A"],
         ]],
         [PRODUCTION_SHEETS.costs, COST_COLUMNS.map(column => column.header), [
             ["PINA-CUB-IQF", "0.02", "10000", "Empaques", "Bolsa 40 lb", "Por unidad", "0.85", "40"],
@@ -112,23 +112,23 @@ function instructions(workbook: ExcelJS.Workbook, catalog: ProductionTemplateCat
 function catalogSheet(workbook: ExcelJS.Workbook, catalog: ProductionTemplateCatalog) {
     const sheet = workbook.addWorksheet(PRODUCTION_SHEETS.catalog, { views: [{ state: "frozen", ySplit: 1 }], properties: { tabColor: { argb: "7A8A85" } } })
     sheet.columns = [
-        { header: "Código de plantilla", width: 22 }, { header: "Plantilla", width: 40 }, { header: "Tipo de recurso", width: 20 }, { header: "Línea", width: 30 }, { header: "Turno", width: 8 },
+        { header: "Código de línea", width: 18 }, { header: "Código de plantilla", width: 22 }, { header: "Plantilla", width: 40 }, { header: "Tipo de recurso", width: 20 }, { header: "Línea", width: 30 }, { header: "Turno", width: 8 },
         { header: "", width: 4 },
         { header: "Origen existente", width: 22 }, { header: "Nombre", width: 36 }, { header: "Costo por libra (USD)", width: 20 }, { header: "Recuperación (%)", width: 18 },
     ]
     styleHeader(sheet.getRow(1))
-    sheet.getCell("F1").fill = { type: "pattern", pattern: "none" }
+    sheet.getCell("G1").fill = { type: "pattern", pattern: "none" }
     const rows = Math.max(catalog.templates.length, catalog.sources.length)
     for (let index = 0; index < rows; index++) {
         const template = catalog.templates[index]
         const source = catalog.sources[index]
         sheet.addRow([
-            template?.code ?? null, template?.displayName ?? null, template ? RESOURCE_LABELS[template.resourceType] ?? template.resourceType : null, template?.lineName ?? null, template?.shift ?? null,
+            template?.lineCode || null, template?.code ?? null, template?.displayName ?? null, template ? RESOURCE_LABELS[template.resourceType] ?? template.resourceType : null, template?.lineName ?? null, template?.shift ?? null,
             null, source?.code ?? null, source?.displayName ?? null, source?.costPerPound ?? null, source?.yieldPercentage ?? null,
         ])
     }
-    sheet.getCell("A1").note = "Solo consulta: esta hoja no se importa. Plantillas activas que puede usar en Rendimientos por línea y Rutas."
-    sheet.getCell("G1").note = "Solo consulta: orígenes que ya existen. Puede usarlos en las demás hojas sin volver a escribirlos en Orígenes."
+    sheet.getCell("A1").note = "Solo consulta: esta hoja no se importa. Líneas y plantillas activas que puede usar en Rendimientos por línea y Rutas (sirve cualquiera de los dos códigos)."
+    sheet.getCell("H1").note = "Solo consulta: orígenes que ya existen. Puede usarlos en las demás hojas sin volver a escribirlos en Orígenes."
     return catalog.templates.length
 }
 
@@ -142,8 +142,7 @@ export async function buildProductionImportTemplate(catalog: ProductionTemplateC
     numberFormat(sources, SOURCE_COLUMNS, "costPerPound", "0.00####")
 
     const capacities = dataSheet(workbook, PRODUCTION_SHEETS.capacities, CAPACITY_COLUMNS, "2E7D5B")
-    listValidation(capacities, CAPACITY_COLUMNS, "stage", list(STAGE_LABELS), "Etapa")
-    listValidation(capacities, CAPACITY_COLUMNS, "inputState", list(STATE_LABELS), "Medido en")
+    numberFormat(capacities, CAPACITY_COLUMNS, "capacityLbPerHour", "#,##0.####")
 
     const routes = dataSheet(workbook, PRODUCTION_SHEETS.routes, ROUTE_COLUMNS, "2E7D5B")
     listValidation(routes, ROUTE_COLUMNS, "targetState", list(STATE_LABELS).filter(value => value !== "Materia prima"), "Estado de salida")
@@ -156,7 +155,8 @@ export async function buildProductionImportTemplate(catalog: ProductionTemplateC
     numberFormat(costs, COST_COLUMNS, "amount", "0.00####")
 
     const templateCount = catalogSheet(workbook, catalog)
-    // Lista desplegable de plantillas desde la hoja Catálogo (sin bloquear: el servidor valida igual).
+    // Lista desplegable de códigos de línea desde la hoja Catálogo (sin bloquear: el servidor valida igual y acepta
+    // también el código de plantilla).
     if (templateCount) {
         const range = `'${PRODUCTION_SHEETS.catalog}'!$A$2:$A$${templateCount + 1}`
         for (const [sheet, columns] of [[capacities, CAPACITY_COLUMNS], [routes, ROUTE_COLUMNS]] as const) {

@@ -46,17 +46,18 @@ export const operationConfigurationSchema = z.strictObject({
     targetState: z.enum(PRODUCT_STATES), isActive: z.boolean(), expectedVersion: z.number().int().nonnegative(),
     stages: z.array(operationStageSchema).min(1).max(OPERATION_STAGES.length).refine(uniqueStages),
 }).refine(value => value.sourceCode.toLowerCase() !== value.targetCode.toLowerCase(), { path: ["targetCode"] })
-// Rendimiento por línea: lb/h que procesa una plantilla (cuadrilla de una línea) con una materia prima
-// de origen en una etapa, medidas en el estado de entrada indicado. Fuente única de las lb/h.
+// Rendimiento por línea: lb/h que saca una plantilla (la línea) de un SKU, en libras de ese SKU, como el
+// archivo de rendimientos de planta. Fuente única de las lb/h de rutas y reempaque.
+export const SKU_CODE_MAX = 60
+export const skuCodeSchema = z.string().trim().min(1).max(SKU_CODE_MAX).transform(value => value.toUpperCase())
 export const lineCapacityQuerySchema = paginationQuerySchema.extend({
-    search: z.string().trim().max(120).optional(), sourceCode: code.optional(),
+    search: z.string().trim().max(120).optional(), skuCode: z.string().trim().max(SKU_CODE_MAX).optional(),
 })
 export const createLineCapacitySchema = z.strictObject({
-    unprocessedRawMaterialId: z.number().int().positive(), templateId: z.number().int().positive(), stage: z.enum(OPERATION_STAGES),
-    inputState: z.enum(PRODUCT_STATES), capacityLbPerHour, isActive: z.boolean(),
+    templateId: z.number().int().positive(), skuCode: skuCodeSchema, capacityLbPerHour, isPrimary: z.boolean(), isActive: z.boolean(),
 })
 export const updateLineCapacitySchema = z.strictObject({
-    inputState: z.enum(PRODUCT_STATES), capacityLbPerHour, isActive: z.boolean(), expectedVersion: z.number().int().positive(),
+    capacityLbPerHour, isPrimary: z.boolean(), isActive: z.boolean(), expectedVersion: z.number().int().positive(),
 })
 export type LineCapacityQuery = z.infer<typeof lineCapacityQuerySchema>
 export type CreateLineCapacityInput = z.infer<typeof createLineCapacitySchema>

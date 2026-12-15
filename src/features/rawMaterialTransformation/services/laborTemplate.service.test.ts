@@ -7,7 +7,7 @@ jest.mock("../models/LaborTemplateLine.model", () => ({ __esModule: true, defaul
 jest.mock("../models/LaborTemplatePosition.model", () => ({ __esModule: true, default: { destroy: jest.fn(), bulkCreate: jest.fn() } }))
 jest.mock("../models/LaborTemplateRevision.model", () => ({ __esModule: true, default: { create: jest.fn(), findOne: jest.fn(), findAll: jest.fn() } }))
 jest.mock("../models/TransformationConfiguration.model", () => ({ __esModule: true, default: { count: jest.fn() } }))
-jest.mock("../models/TransformationLineCapacity.model", () => ({ __esModule: true, default: { count: jest.fn() } }))
+jest.mock("../models/LineSkuCapacity.model", () => ({ __esModule: true, default: { count: jest.fn() } }))
 jest.mock("../models/RepackingCapacity.model", () => ({ __esModule: true, default: { count: jest.fn() } }))
 
 import sequelize from "../../../database/connection"
@@ -16,7 +16,7 @@ import LaborTemplateLine from "../models/LaborTemplateLine.model"
 import LaborTemplatePosition from "../models/LaborTemplatePosition.model"
 import LaborTemplateRevision from "../models/LaborTemplateRevision.model"
 import TransformationConfiguration from "../models/TransformationConfiguration.model"
-import TransformationLineCapacity from "../models/TransformationLineCapacity.model"
+import LineSkuCapacity from "../models/LineSkuCapacity.model"
 import RepackingCapacity from "../models/RepackingCapacity.model"
 import { laborTemplateService as service } from "./laborTemplate.service"
 import { getLaborReference } from "./laborTemplateReference"
@@ -216,10 +216,10 @@ test("New Year updates a new calculation without changing the saved revision", a
 test("template detail says how many active routes and throughputs use it, so renaming it is not silent", async () => {
     await service.save(undefined, body(), 42)
     mock(TransformationConfiguration.count).mockResolvedValue(2)
-    mock(TransformationLineCapacity.count).mockResolvedValue(3)
+    mock(LineSkuCapacity.count).mockResolvedValue(3)
     mock(RepackingCapacity.count).mockResolvedValue(1)
     const detail = await service.get(7)
     expect([detail.routeCount, detail.capacityCount]).toEqual([2, 4])
     expect(mock(TransformationConfiguration.count).mock.calls[0][0].where.isActive).toBe(true)
-    expect(mock(TransformationLineCapacity.count).mock.calls[0][0].where).toEqual({ templateId: 7, isActive: true })
+    expect(mock(LineSkuCapacity.count).mock.calls[0][0].where).toEqual({ templateId: 7, isActive: true })
 })

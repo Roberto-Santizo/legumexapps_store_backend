@@ -77,8 +77,8 @@ integration("labor templates — owned PostgreSQL", () => {
     }, 60000)
 
     beforeEach(async () => {
-        await database!.query('TRUNCATE "transformationLineCapacities", "transformationConfigurationRevisions", "transformationConfigurations", "transformationExchangeRates", "rawMaterialTransformationCosts", "rawMaterialTransformations", "unprocessedRawMaterials", "rawMaterialTranslations", "rawMaterials" RESTART IDENTITY CASCADE')
-        await database!.query('TRUNCATE "repackingCapacities", "transformationLineCapacities", "laborTemplateRevisions", "laborTemplatePositions", "laborTemplates", "laborTemplateLines" RESTART IDENTITY')
+        await database!.query('TRUNCATE "lineSkuCapacities", "transformationConfigurationRevisions", "transformationConfigurations", "transformationExchangeRates", "rawMaterialTransformationCosts", "rawMaterialTransformations", "unprocessedRawMaterials", "rawMaterialTranslations", "rawMaterials" RESTART IDENTITY CASCADE')
+        await database!.query('TRUNCATE "repackingCapacities", "lineSkuCapacities", "laborTemplateRevisions", "laborTemplatePositions", "laborTemplates", "laborTemplateLines" RESTART IDENTITY')
     })
 
     afterAll(async () => {
@@ -203,31 +203,31 @@ integration("labor templates — owned PostgreSQL", () => {
         expect(await LaborTemplateRevision.count()).toBe(2)
     })
 
-    // Escenario base: dos cuadrillas; la transformación A usa "template" en recepción y lavado; la B
-    // usa solo "other". Mismo origen, salidas distintas.
+    // Escenario base: dos cuadrillas; la transformación A usa "template" en recepción y "other" en lavado;
+    // la B usa solo "other". Mismo origen, salidas distintas.
     async function scenario() {
         const template = await service.save(undefined, input(), userId)
         const other = await service.save(undefined, { ...input(), code: "T-LD1-OTRA", displayName: "Otra cuadrilla" }, userId)
         const values: OperationConfigurationInput = { displayName: "Synthetic banana operation", sourceCode: "RAW-BAN", sourceName: "Raw banana", targetCode: "FROZEN-BAN", targetName: "Frozen banana",
             targetState: "frozen", expectedVersion: 0, isActive: true,
             stages: [{ stage: "reception", templateId: template.id },
-                { stage: "washing", templateId: template.id, conversionPercentage: 80 }] }
+                { stage: "washing", templateId: other.id }] }
         const valuesB: OperationConfigurationInput = { ...values, displayName: "Synthetic other crew", targetCode: "FROZEN-BAN-B", targetName: "Frozen banana B",
             stages: [{ stage: "reception", templateId: other.id }] }
         // El origen vive en su propio catálogo y se crea antes de configurar sus parámetros; las lb/h de
-        // cada cuadrilla con ese origen, en el catálogo de rendimientos por línea.
-        const source = await unprocessedRawMaterialService.create({ code: values.sourceCode, displayName: values.sourceName, costPerPound: 1, ingredientType: "fruit", yieldPercentage: 45 })
-        const capacity = { unprocessedRawMaterialId: source.id, isActive: true }
-        const receptionCapacity = await lineCapacityService.create({ ...capacity, templateId: template.id, stage: "reception", inputState: "raw_material", capacityLbPerHour: 20000 }, userId)
-        await lineCapacityService.create({ ...capacity, templateId: template.id, stage: "washing", inputState: "washed", capacityLbPerHour: 12000 }, userId)
-        await lineCapacityService.create({ ...capacity, templateId: other.id, stage: "reception", inputState: "raw_material", capacityLbPerHour: 10000 }, userId)
-        const lbPerHour = (templateId: number, stage: string) => templateId === other.id ? 10000 : stage === "reception" ? 20000 : 12000
+        // cada línea con el SKU de salida, en el catálogo de rendimientos por línea.
+        await unprocessedRawMaterialService.create({ code: values.sourceCode, displayName: values.sourceName, costPerPound: 1, ingredientType: "fruit", yieldPercentage: 45 })
+        const capacity = { isPrimary: false, isActive: true }
+        const receptionCapacity = await lineCapacityService.create({ ...capacity, templateId: template.id, skuCode: "FROZEN-BAN", capacityLbPerHour: 20000 }, userId)
+        await lineCapacityService.create({ ...capacity, templateId: other.id, skuCode: "frozen-ban", capacityLbPerHour: 12000 }, userId)
+        await lineCapacityService.create({ ...capacity, templateId: other.id, skuCode: "FROZEN-BAN-B", capacityLbPerHour: 10000 }, userId)
+        const lbPerHour = (templateId: number, targetCode: string) => templateId === template.id ? 20000 : targetCode === "FROZEN-BAN" ? 12000 : 10000
         const configuration = await configurations.save(undefined, values, userId)
         const configurationB = await configurations.save(undefined, valuesB, userId)
         await configurations.saveRate({ gtqPerUsd: 8, source: "Synthetic test rate", rateDate: "2020-01-01", expectedVersion: 0 }, userId)
         const operationOf = (config: { id: number }, rows: OperationConfigurationInput["stages"], targetCode: string): TransformationOperationInput => ({ mode: "current", configurationId: config.id,
             configurationRevision: 1, rateRevision: 1, sourceCode: values.sourceCode, targetCode,
-            stages: rows.map(stage => ({ stage: stage.stage, templateRevision: 1, capacityLbPerHour: lbPerHour(stage.templateId, stage.stage), conversionPercentage: stage.conversionPercentage })) })
+            stages: rows.map(stage => ({ stage: stage.stage, templateRevision: 1, capacityLbPerHour: lbPerHour(stage.templateId, targetCode) })) })
         const operation = operationOf(configuration, values.stages, values.targetCode)
         const transformationInput = { unprocessedCode: values.sourceCode, unprocessedName: values.sourceName, processedCode: values.targetCode, processedName: values.targetName,
             ingredientType: "fruit" as const, inputCostPerPound: 1, freightPerPound: 0, yieldPercentage: 45, costs: [], operation }
@@ -238,19 +238,21 @@ integration("labor templates — owned PostgreSQL", () => {
         change.expectedVersion = 1
         change.positions[0].salaryMonthlyGtq = 5000
         change.changeReason = "Aumento de sueldo"
-        return { template, values, configuration, operation, transformationInput, first, second, change, receptionCapacity }
+        return { template, other, values, configuration, operation, transformationInput, first, second, change, receptionCapacity }
     }
 
     test("a template salary change recalculates only the transformations that use it, updates the catalog and records why", async () => {
-        const { template, values, configuration, operation, transformationInput, first, second, change, receptionCapacity } = await scenario()
-        expect(first.operationSnapshot!.stages.map(stage => stage.equivalentLbPerHour)).toEqual([9000, 9600])
+        const { template, other, values, configuration, operation, transformationInput, first, second, change, receptionCapacity } = await scenario()
+        // Las lb/h se miden en libras del SKU de salida: conversión 100 %, equivalente = lb/h.
+        expect(first.operationSnapshot!.stages.map(stage => stage.equivalentLbPerHour)).toEqual([20000, 12000])
         expect(first.revision).toBe(1)
         const saved = await service.save(template.id, change, userId)
         expect(saved.recalculatedTransformations.map(row => row.transformationId)).toEqual([first.id])
         const reloaded = await transformations.getTransformationById(first.id)
         const hourly = String((await LaborTemplate.findByPk(template.id))!.hourlyCostGtq)
-        // Solo cambia el Q/h de esa plantilla; capacidad, conversión y tasa guardada se conservan.
-        expect(reloaded.operationSnapshot!.stages.map(stage => [stage.templateRevision, stage.hourlyCostGtq, stage.equivalentLbPerHour])).toEqual([[2, hourly, 9000], [2, hourly, 9600]])
+        // Solo cambia el Q/h de esa plantilla (la etapa de "other" queda igual); capacidad y tasa guardada se conservan.
+        const otherHourly = String((await LaborTemplate.findByPk(other.id))!.hourlyCostGtq)
+        expect(reloaded.operationSnapshot!.stages.map(stage => [stage.templateRevision, stage.hourlyCostGtq, stage.equivalentLbPerHour])).toEqual([[2, hourly, 20000], [1, otherHourly, 12000]])
         expect(reloaded.operationSnapshot!.rate).toEqual(first.operationSnapshot!.rate)
         expect(reloaded.directLaborCostUsd).toBeGreaterThan(first.directLaborCostUsd)
         expect(reloaded.rawMaterialCostUsd).toBe(first.rawMaterialCostUsd)
@@ -269,7 +271,7 @@ integration("labor templates — owned PostgreSQL", () => {
         // Tasa y parámetros todavía NO recalculan solos (decisión pendiente).
         // 8 -> 9 es un salto de 12.5 %: el guardado exige la confirmación explícita del usuario.
         await configurations.saveRate({ gtqPerUsd: 9, source: "New synthetic rate", rateDate: "2020-01-02", expectedVersion: 1, confirmLargeChange: true }, userId)
-        await configurations.save(configuration.id, { ...values, expectedVersion: 1, stages: values.stages.map(stage => stage.stage === "washing" ? { ...stage, conversionPercentage: 50 } : stage) }, userId)
+        await configurations.save(configuration.id, { ...values, displayName: "Synthetic banana operation v2", expectedVersion: 1 }, userId)
         expect((await transformations.getTransformationById(first.id)).processedCostUsd).toBe(reloaded.processedCostUsd)
         const manual = await transformations.recalculateTransformation(first.id, userId)
         expect([manual.directLaborCostUsd, manual.revision]).toEqual([reloaded.directLaborCostUsd, 3])
@@ -279,33 +281,33 @@ integration("labor templates — owned PostgreSQL", () => {
         await expect(transformations.updateTransformation(first.id, { ...transformationInput, expectedRevision: 1, operation: savedOperation }, userId))
             .rejects.toMatchObject({ statusCode: 409, key: "errors.raw_material_transformation_version_conflict" })
         // Las lb/h viven en el catálogo de rendimientos por línea: cambiar el de recepción recalcula la
-        // transformación (Q/h, conversión y tasa guardados se conservan) y deja su motivo en el historial.
-        const capacityChange = await lineCapacityService.update(receptionCapacity.id, { inputState: "raw_material", capacityLbPerHour: 10000, isActive: true, expectedVersion: 1 }, userId)
+        // transformación (Q/h y tasa guardados se conservan) y deja su motivo en el historial.
+        const capacityChange = await lineCapacityService.update(receptionCapacity.id, { capacityLbPerHour: 10000, isPrimary: false, isActive: true, expectedVersion: 1 }, userId)
         expect([capacityChange.recalculatedTransformations, capacityChange.revision, capacityChange.transformationCount]).toEqual([1, 2, 1])
         const adjusted = await transformations.getTransformationById(first.id)
-        expect(adjusted.operationSnapshot!.stages.map(stage => [stage.capacityLbPerHour, stage.equivalentLbPerHour])).toEqual([[10000, 4500], [12000, 9600]])
+        expect(adjusted.operationSnapshot!.stages.map(stage => [stage.capacityLbPerHour, stage.equivalentLbPerHour])).toEqual([[10000, 10000], [12000, 12000]])
         expect(adjusted.operationSnapshot!.rate.gtqPerUsd).toBe(first.operationSnapshot!.rate.gtqPerUsd)
         expect(adjusted.operationSnapshot!.stages[0].hourlyCostGtq).toBe(hourly)
         expect(adjusted.revision).toBe(4)
         const capacityHistory = await RawMaterialTransformationRevision.findOne({ where: { transformationId: first.id, revision: 4 } })
-        expect([capacityHistory!.trigger, capacityHistory!.reason]).toEqual(["line_capacity", "Cambio de rendimiento de T-LD1-REC (reception) con RAW-BAN: 20000 lb/h → 10000 lb/h"])
+        expect([capacityHistory!.trigger, capacityHistory!.reason]).toEqual(["line_capacity", "Cambio de rendimiento de T-LD1-REC con el SKU FROZEN-BAN: 20000 lb/h → 10000 lb/h"])
         expect((await transformations.getTransformationById(second.id)).revision).toBe(1)
         // El modo guardado nunca acepta lb/h escritas a mano ni desactualizadas.
-        const savedStages = operation.stages.map(stage => ({ ...stage, templateRevision: 2 }))
+        const savedStages = operation.stages.map((stage, index) => ({ ...stage, templateRevision: index === 0 ? 2 : 1 }))
         await expect(transformations.updateTransformation(first.id, { ...transformationInput, expectedRevision: 4, operation: { ...savedOperation, stages: savedStages } }, userId))
             .rejects.toMatchObject({ statusCode: 409 })
         const kept = await transformations.updateTransformation(first.id, { ...transformationInput, expectedRevision: 4, operation: { ...savedOperation,
             stages: savedStages.map((stage, index) => index === 0 ? { ...stage, capacityLbPerHour: 10000 } : stage) } }, userId)
-        expect(kept.operationSnapshot!.stages.map(stage => stage.equivalentLbPerHour)).toEqual([4500, 9600])
+        expect(kept.operationSnapshot!.stages.map(stage => stage.equivalentLbPerHour)).toEqual([10000, 12000])
         // Desactivar un rendimiento que usa una configuración activa no se permite.
-        await expect(lineCapacityService.update(receptionCapacity.id, { inputState: "raw_material", capacityLbPerHour: 10000, isActive: false, expectedVersion: 2 }, userId))
+        await expect(lineCapacityService.update(receptionCapacity.id, { capacityLbPerHour: 10000, isPrimary: false, isActive: false, expectedVersion: 2 }, userId))
             .rejects.toMatchObject({ statusCode: 422, key: "errors.transformation_line_capacity_in_use" })
         expect(await TransformationConfigurationRevision.count()).toBe(3)
         await expect(transformations.previewTransformation(transformationInput)).rejects.toMatchObject({ statusCode: 409 })
     })
 
     test("route + processed raw material in one transaction: same cost as the transformation form, preview writes nothing, failures roll back", async () => {
-        const { values, configuration, first } = await scenario()
+        const { template, other, values, configuration, first } = await scenario()
         const renamed = "Banana route v2"
         const body = (expectedVersion: number, expectedTransformationRevision?: number, displayName = renamed) => ({ route: { ...values, displayName, expectedVersion },
             output: { processedName: values.targetName, ingredientType: "fruit" as const, freightPerPound: 0, costs: [], expectedTransformationRevision } })
@@ -346,6 +348,12 @@ integration("labor templates — owned PostgreSQL", () => {
         expect((await configurations.get(configuration.id)).revision).toBe(2)
         expect((await transformations.getTransformationById(first.id)).revision).toBe(4)
         // Salida nueva: crea la MP procesada desde la ruta, con el costo y la recuperación del catálogo de origen.
+        // Antes, sus rendimientos por línea con ese SKU (sin ellos la ruta no se guarda).
+        await expect(productionRouteOutputService.save(undefined, { route: { ...values, displayName: "New route", targetCode: "FROZEN-BAN-NEW", targetName: "Frozen banana new", expectedVersion: 0 },
+            output: { processedName: "Frozen banana new", ingredientType: "fruit", freightPerPound: 0.05, costs: [] } }, userId)).rejects.toMatchObject({ statusCode: 422, key: "errors.transformation_line_capacity_missing" })
+        for (const [templateId, capacityLbPerHour] of [[template.id, 9000], [other.id, 9600]]) {
+            await lineCapacityService.create({ templateId, skuCode: "FROZEN-BAN-NEW", capacityLbPerHour, isPrimary: false, isActive: true }, userId)
+        }
         const created = await productionRouteOutputService.save(undefined, { route: { ...values, displayName: "New route", targetCode: "FROZEN-BAN-NEW", targetName: "Frozen banana new", expectedVersion: 0 },
             output: { processedName: "Frozen banana new", ingredientType: "fruit", freightPerPound: 0.05, costs: [] } }, userId)
         expect(created.transformation.processedCostUsd).toBeGreaterThan(first.processedCostUsd)
@@ -365,8 +373,7 @@ integration("labor templates — owned PostgreSQL", () => {
         const template = await service.save(undefined, { ...input(), code: "R6-EQUIP", displayName: "Equipo R6",
             resourceType: "equipment", benefits: [], positions: [] }, userId)
         expect(Number((await LaborTemplate.findByPk(template.id))!.hourlyCostGtq)).toBe(0)
-        await lineCapacityService.create({ unprocessedRawMaterialId: source.id as number, templateId: template.id,
-            stage: "freezing", inputState: "raw_material", capacityLbPerHour: 1000, isActive: true }, userId)
+        await lineCapacityService.create({ templateId: template.id, skuCode: `${code}-OUT`, capacityLbPerHour: 1000, isPrimary: false, isActive: true }, userId)
         await configurations.saveRate({ gtqPerUsd: 8, source: "R6", rateDate: "2020-01-01", expectedVersion: 0 }, userId)
         const body: ProductionRouteOutputInput = {
             route: { displayName: "Ruta precisa R6", sourceCode: code, sourceName: source.displayName,
@@ -411,10 +418,10 @@ integration("labor templates — owned PostgreSQL", () => {
         expect(withEnergy.recalculatedTransformations.map(row => row.transformationId)).toEqual([first.id])
         expect(withEnergy).toMatchObject({ energy: { powerKw: 376.96, energyRateGtqPerKwh: 1.39723975 } })
         const reloaded = await transformations.getTransformationById(first.id)
-        // Recepción 20,000 lb/h en materia prima (recuperación 45 %) → 9,000; lavado 12,000 × 80 % → 9,600.
+        // Solo la etapa de esa plantilla (recepción, 20,000 lb/h del SKU) lleva la energía; el lavado es de otra cuadrilla.
         expect(reloaded.operationSnapshot!.stages.map(stage => [stage.energy?.hourlyCostGtq, stage.energyCostGtqPerPound])).toEqual([
-            ["526.70349616", Number((526.70349616 / 9000).toFixed(12))], ["526.70349616", Number((526.70349616 / 9600).toFixed(12))]])
-        const energyUsd = (526.70349616 / 9000 + 526.70349616 / 9600) / 8
+            ["526.70349616", Number((526.70349616 / 20000).toFixed(12))], [undefined, undefined]])
+        const energyUsd = 526.70349616 / 20000 / 8
         expect(reloaded.otherCostUsd).toBeCloseTo(first.otherCostUsd + energyUsd, 10)
         expect(Number((await RawMaterial.findByPk(first.processedRawMaterialId))!.costPerUnit)).toBe(reloaded.catalogCostPerPound)
         expect((await transformations.getTransformationById(second.id)).revision).toBe(1)
@@ -440,8 +447,8 @@ integration("labor templates — owned PostgreSQL", () => {
         expect(saved.recalculatedTransformations.map(row => row.transformationId)).toEqual([first.id])
         const reloaded = await transformations.getTransformationById(first.id)
         expect(reloaded.operationSnapshot!.stages.map(stage => [stage.depreciation?.hourlyCostGtq, stage.depreciationCostGtqPerPound])).toEqual([
-            ["20.454545454545", Number((20.454545454545 / 9000).toFixed(12))], ["20.454545454545", Number((20.454545454545 / 9600).toFixed(12))]])
-        expect(reloaded.otherCostUsd).toBeCloseTo(first.otherCostUsd + (20.454545454545 / 9000 + 20.454545454545 / 9600) / 8, 10)
+            ["20.454545454545", Number((20.454545454545 / 20000).toFixed(12))], [undefined, undefined]])
+        expect(reloaded.otherCostUsd).toBeCloseTo(first.otherCostUsd + 20.454545454545 / 20000 / 8, 10)
         const history = await RawMaterialTransformationRevision.findOne({ where: { transformationId: first.id, revision: 2 } })
         expect(history!.triggerReference).toEqual(expect.objectContaining({ depreciationHourlyCostGtq: "20.454545454545" }))
         expect((await service.list({ page: 1, limit: 20 })).data.find(row => row.id === template.id)).toMatchObject({ resourceType: "labor", depreciationHourlyCostGtq: 20.454545454545 })
@@ -492,9 +499,10 @@ integration("labor templates — owned PostgreSQL", () => {
         const configure = (displayName: string, sourceCode: string, targetCode: string, targetName: string, isActive = true) => configurations.save(undefined, {
             displayName, sourceCode, sourceName: "Piña MD2", targetCode, targetName, targetState: "trimmed", expectedVersion: 0, isActive, stages: [stage] }, userId)
         // Los parámetros solo aceptan orígenes del catálogo y guardan su código y nombre tal como están allí.
-        for (const source of [await unprocessedRawMaterialService.create({ code: "PIN-MD2", displayName: "PIÑA MD2", costPerPound: 0.3, ingredientType: "fruit", yieldPercentage: 40 }),
-            await unprocessedRawMaterialService.create({ code: "BAN-001", displayName: "BANANO", costPerPound: 0.1, ingredientType: "fruit", yieldPercentage: 45 })]) {
-            await lineCapacityService.create({ unprocessedRawMaterialId: source.id, templateId: template.id, stage: "reception", inputState: "raw_material", capacityLbPerHour: 20000, isActive: true }, userId)
+        await unprocessedRawMaterialService.create({ code: "PIN-MD2", displayName: "PIÑA MD2", costPerPound: 0.3, ingredientType: "fruit", yieldPercentage: 40 })
+        await unprocessedRawMaterialService.create({ code: "BAN-001", displayName: "BANANO", costPerPound: 0.1, ingredientType: "fruit", yieldPercentage: 45 })
+        for (const skuCode of ["PCS-CUADRADO", "PCS-TRIANGULO", "PCS-VIEJO", "BAN-P"]) {
+            await lineCapacityService.create({ templateId: template.id, skuCode, capacityLbPerHour: 20000, isPrimary: false, isActive: true }, userId)
         }
         await expect(configure("Sin origen", "PIN-MD3", "PCS-X", "No existe")).rejects.toMatchObject({ statusCode: 422, key: "errors.transformation_source_not_found" })
         await configure("Línea A", "PIN-MD2", "PCS-CUADRADO", "Piña corte cuadrado")
@@ -519,7 +527,7 @@ integration("labor templates — owned PostgreSQL", () => {
         const linkInput = { unprocessedCode: "PIN-MD2", processedCode: "pcs-triangulo", processedName: "PIÑA TRIÁNGULO", processedNameEn: "PINEAPPLE TRIANGLE",
             ingredientType: "fruit" as const, inputCostPerPound: 0.3, freightPerPound: 0, yieldPercentage: 40, costs: [], operation: { mode: "current" as const,
                 configurationId: triangle.id, configurationRevision: 1, rateRevision: 1, sourceCode: "PIN-MD2", targetCode: "PCS-TRIANGULO",
-                stages: [{ stage: "reception" as const, templateRevision: 1, capacityLbPerHour: 20000, conversionPercentage: 50 }] } }
+                stages: [{ stage: "reception" as const, templateRevision: 1, capacityLbPerHour: 20000 }] } }
         await expect(transformations.createTransformation(linkInput, userId)).rejects.toMatchObject({ statusCode: 409, key: "errors.raw_material_code_already_exists" })
         const linked = await transformations.createTransformation({ ...linkInput, linkExistingRawMaterial: true }, userId)
         expect(linked.processedRawMaterialId).toBe(manual.id)
@@ -534,8 +542,8 @@ integration("labor templates — owned PostgreSQL", () => {
         const template = await service.save(undefined, input(), userId)
         const values: OperationConfigurationInput = { displayName: "Synthetic", sourceCode: "RAW", sourceName: "Raw", targetCode: "OUT", targetName: "Out", targetState: "frozen", expectedVersion: 0, isActive: true,
             stages: [{ stage: "reception", templateId: template.id }] }
-        const source = await unprocessedRawMaterialService.create({ code: "RAW", displayName: "Raw", costPerPound: 1, ingredientType: "fruit", yieldPercentage: 70 })
-        await lineCapacityService.create({ unprocessedRawMaterialId: source.id, templateId: template.id, stage: "reception", inputState: "raw_material", capacityLbPerHour: 1000, isActive: true }, userId)
+        await unprocessedRawMaterialService.create({ code: "RAW", displayName: "Raw", costPerPound: 1, ingredientType: "fruit", yieldPercentage: 70 })
+        await lineCapacityService.create({ templateId: template.id, skuCode: "OUT", capacityLbPerHour: 1000, isPrimary: false, isActive: true }, userId)
         const first = await configurations.save(undefined, values, userId)
         // Guardar sin cambios no crea versión; un cambio real sí.
         expect((await configurations.save(first.id, { ...values, expectedVersion: 1 }, userId)).revision).toBe(1)

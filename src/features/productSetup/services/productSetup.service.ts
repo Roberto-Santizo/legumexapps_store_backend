@@ -43,7 +43,7 @@ export interface SetupRawMaterial {
 
 export type SetupRepacking =
     | { status: "not_applicable" }
-    | { status: "ready"; templateCode: string; templateName: string; capacityLbPerHour: number; valueUsdPerPound: number; isProvisional: boolean; general: boolean }
+    | { status: "ready"; templateCode: string; templateName: string; capacityLbPerHour: number; valueUsdPerPound: number; isProvisional: boolean; general: boolean; bySku: boolean }
     | { status: "missing"; code: string }
 
 export interface SetupVariant {
@@ -154,9 +154,9 @@ export function computeProductSetup(input: SetupInput): ProductSetup {
 async function variantRepacking(variant: ProductVariant, route: FulfillmentRoute, transaction?: Transaction): Promise<SetupRepacking> {
     if (route === "direct") return { status: "not_applicable" }
     try {
-        const line = await buildRepackingLine(variant.presentationId, Number(variant.sizePresentation?.netWeightGrams ?? 0), 1, transaction)
+        const line = await buildRepackingLine(variant.presentationId, Number(variant.sizePresentation?.netWeightGrams ?? 0), 1, transaction, variant.skuCode)
         return { status: "ready", templateCode: line.templateCode, templateName: line.templateName, capacityLbPerHour: line.capacityLbPerHour,
-            valueUsdPerPound: line.value, isProvisional: line.isProvisional, general: line.presentationId === null }
+            valueUsdPerPound: line.value, isProvisional: line.isProvisional, general: line.capacitySource === "general", bySku: line.capacitySource === "sku" }
     } catch (error) {
         if (error instanceof AppError) return { status: "missing", code: error.message.replace(/^errors\./, "") }
         throw error

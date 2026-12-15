@@ -157,7 +157,7 @@ test("unsafe database diagnostic identifiers are suppressed", () => {
 
 test("a CHECK or foreign-key rejection names the rule (422/409) instead of a bare internal error, never values", () => {
     const secret = "synthetic-row-value"
-    const check = Object.assign(new Error(secret), { sql: "", code: "23514", constraint: "transformationLineCapacities_values_check", detail: secret })
+    const check = Object.assign(new Error(secret), { sql: "", code: "23514", constraint: "lineSkuCapacities_values_check", detail: secret })
     const res = fakeRes()
     errorHandler(new DatabaseError(check), fakeReq(), res, next)
     expect(res.status).toHaveBeenCalledWith(422)

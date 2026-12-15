@@ -10,7 +10,7 @@ import { conversionIsDerived } from "../schemas/transformationOperation.schema"
 import type { OperationSnapshot, TransformationOperationInput } from "../schemas/transformationOperation.schema"
 import { calculateOperationSnapshot } from "./transformationOperationCalculation"
 import { configurationDto, lockOperationLabor, lockOperationSettings, operationConflict } from "./transformationConfiguration.service"
-import { capacitiesForSource, requireCapacity } from "./lineCapacityLookup"
+import { capacitiesForSku, requireCapacity } from "./lineCapacityLookup"
 import type { LineCapacityValue } from "./lineCapacityLookup"
 import { withTemplateEquipment } from "./templateEquipment"
 
@@ -60,7 +60,7 @@ export async function resolveTransformationOperation(operation: TransformationOp
     const rate = await TransformationExchangeRate.findByPk(1, { transaction })
     if (!rate) throw new AppError(422, "errors.transformation_rate_required")
     if (configuration.revision !== operation.configurationRevision || rate.revision !== operation.rateRevision) throw operationConflict()
-    const capacities = await capacitiesForSource(configuration.sourceCode, transaction)
+    const capacities = await capacitiesForSku(configuration.targetCode, configuration.targetState, transaction)
     if (operation.stages.some(row => row.configurationId != null)) {
         if (!operation.stages.every(row => row.configurationId != null && row.configurationRevision != null && row.templateId != null)
             || operation.stages[0].configurationId !== configuration.id) throw operationConflict()
@@ -84,7 +84,7 @@ export async function resolveTransformationOperation(operation: TransformationOp
             usedTemplates.add(`${parameter.stage}:${parameter.templateId}`)
             const template = await LaborTemplate.findByPk(parameter.templateId, { include: [{ model: LaborTemplateLine, as: "line" }], transaction })
             if (!template?.isActive || !template.line?.isActive) throw new AppError(422, "errors.transformation_template_unavailable")
-            const capacity = requireCapacity(capacities, parameter.templateId, parameter.stage, { template: template.code, source: configuration.sourceCode })
+            const capacity = requireCapacity(capacities, parameter.templateId, parameter.stage, { template: template.code, sku: configuration.targetCode })
             const ownConversion = !conversionIsDerived(capacity.inputState, current.targetState)
             if (capacity.capacityLbPerHour !== selected.capacityLbPerHour || (ownConversion && parameter.conversionPercentage !== selected.conversionPercentage)) throw operationConflict()
             if (template.revision !== selected.templateRevision) throw operationConflict()
@@ -108,7 +108,7 @@ export async function resolveTransformationOperation(operation: TransformationOp
     for (const stage of configuration.stages) {
         const template = await LaborTemplate.findByPk(stage.templateId, { include: [{ model: LaborTemplateLine, as: "line" }], transaction })
         if (!template?.isActive || !template.line?.isActive) throw new AppError(422, "errors.transformation_template_unavailable")
-        const capacity = requireCapacity(capacities, stage.templateId, stage.stage, { template: template.code, source: configuration.sourceCode })
+        const capacity = requireCapacity(capacities, stage.templateId, stage.stage, { template: template.code, sku: configuration.targetCode })
         const revision = await LaborTemplateRevision.findOne({ where: { templateId: template.id, revision: template.revision }, transaction })
         if (!revision) throw new AppError(422, "errors.transformation_template_unavailable")
         stages.push(withTemplateEquipment({ ...stage, ...capacityFields(capacity), templateRevision: template.revision, templateCode: template.code, templateName: template.displayName,

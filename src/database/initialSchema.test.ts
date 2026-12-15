@@ -41,13 +41,13 @@ test("operation history uses PostgreSQL-safe index names and a nullable snapshot
 })
 
 test("line throughput is one catalog row per source, template and stage", () => {
-    const capacity = metadata.model("TransformationLineCapacity")
-    expect(capacity.rawAttributes.unprocessedRawMaterialId.references).toMatchObject({ model: "unprocessedRawMaterials", key: "id" })
+    const capacity = metadata.model("LineSkuCapacity")
     expect(capacity.rawAttributes.templateId.references).toMatchObject({ model: "laborTemplates", key: "id" })
+    expect(capacity.rawAttributes.skuCode.references).toBeUndefined()
     const indexes = capacity.options.indexes ?? []
-    expect(indexes).toEqual(expect.arrayContaining([expect.objectContaining({ unique: true, fields: ["unprocessedRawMaterialId", "templateId", "stage"] })]))
+    expect(indexes).toEqual(expect.arrayContaining([expect.objectContaining({ unique: true, fields: ["templateId", "skuCode"] })]))
     for (const index of indexes) expect(Buffer.byteLength(index.name!)).toBeLessThanOrEqual(63)
-    expect(schemaChecks.some(check => check.table === "transformationLineCapacities")).toBe(true)
+    expect(schemaChecks.some(check => check.table === "lineSkuCapacities")).toBe(true)
 })
 
 test("retired prospect and landing image modules cannot recreate their tables or permissions", () => {

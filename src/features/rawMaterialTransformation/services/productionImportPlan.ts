@@ -6,13 +6,13 @@ import { parseExactNumber, zodIssueKey } from "../../../shared/utils/exactNumber
 import { rawMaterialFieldSchemas } from "../../rawMaterial/schemas/rawMaterial.schema"
 import {
     CAPACITY_COLUMNS, COST_BASIS_LABELS, COST_CATEGORY_LABELS, COST_COLUMNS, INGREDIENT_TYPE_LABELS, PRODUCTION_IMPORT_MAX_ROWS,
-    PRODUCTION_SHEETS, ROUTE_COLUMNS, SOURCE_COLUMNS, STAGE_LABELS, STATE_LABELS,
+    PRODUCTION_SHEETS, ROUTE_COLUMNS, ROUTE_IGNORED_HEADERS, SOURCE_COLUMNS, STAGE_LABELS, STATE_LABELS,
 } from "../constants/productionImport.constant"
 import type { ProductionColumn } from "../constants/productionImport.constant"
 import { COST_BASES_REQUIRING_POUNDS, MAX_TRANSFORMATION_COST_LINES } from "../constants/rawMaterialTransformation.constant"
 import type { TransformationCostBasis } from "../constants/rawMaterialTransformation.constant"
 import { productionRouteOutputSchema } from "../schemas/productionRouteOutput.schema"
-import { createLineCapacitySchema } from "../schemas/transformationOperation.schema"
+import { createLineCapacitySchema, skuCodeSchema } from "../schemas/transformationOperation.schema"
 import type { OPERATION_STAGES, PRODUCT_STATES } from "../schemas/transformationOperation.schema"
 import { createUnprocessedRawMaterialSchema } from "../schemas/unprocessedRawMaterial.schema"
 import type { CreateUnprocessedRawMaterialInput } from "../schemas/unprocessedRawMaterial.schema"
@@ -24,8 +24,8 @@ type Row<K extends string> = { row: number; cells: Map<K, ExcelJS.Cell> }
 export type AddProductionIssue = (sheet: Sheet, row: number, field: string, key: string, params?: Record<string, unknown>) => void
 
 export interface ParsedSource { row: number; input: CreateUnprocessedRawMaterialInput }
-export interface ParsedCapacity { row: number; sourceCode: string; templateCode: string; stage: Stage; inputState: State; capacityLbPerHour: number }
-export interface ParsedRouteStage { row: number; stage: Stage; templateCode: string; conversionPercentage?: number }
+export interface ParsedCapacity { row: number; templateCode: string; skuCode: string; capacityLbPerHour: number }
+export interface ParsedRouteStage { row: number; stage: Stage; templateCode: string }
 export interface ParsedCost { row: number; category: "packaging" | "other"; conceptName: string; costBasis: TransformationCostBasis; amount: number; poundsPerUnit: number | null }
 export interface ParsedRoute {
     row: number; outputCode: string; outputName: string; outputNameEn?: string; routeName: string; sourceCode: string; targetState: State
@@ -153,13 +153,10 @@ function parseCapacities(workbook: ExcelJS.Workbook, issue: AddProductionIssue):
     const capacities: ParsedCapacity[] = []
     for (const row of readSheet(workbook, sheet, CAPACITY_COLUMNS, issue)) {
         let valid = true
-        const sourceCode = text(row, "sourceCode"), templateCode = text(row, "templateCode")
-        for (const [key, value] of [["sourceCode", sourceCode], ["templateCode", templateCode]] as const) if (!value) { issue(sheet, row.row, label(key), "required"); valid = false }
-        const stageText = text(row, "stage"), stateText = text(row, "inputState")
-        const stage = resolveLabel(STAGE_LABELS, stageText)
-        const inputState = resolveLabel(STATE_LABELS, stateText)
-        if (!stage) { issue(sheet, row.row, label("stage"), stageText ? "list" : "required", { values: listText(STAGE_LABELS) }); valid = false }
-        if (!inputState) { issue(sheet, row.row, label("inputState"), stateText ? "list" : "required", { values: listText(STATE_LABELS) }); valid = false }
+        const templateCode = text(row, "templateCode"), skuText = text(row, "skuCode")
+        for (const [key, value] of [["templateCode", templateCode], ["skuCode", skuText]] as const) if (!value) { issue(sheet, row.row, label(key), "required"); valid = false }
+        const sku = skuText ? skuCodeSchema.safeParse(skuText) : undefined
+        if (sku && !sku.success) { zodIssues(sheet, row.row, label("skuCode"), sku.error, issue); valid = false }
         const capacity = readNumber(row.cells.get("capacityLbPerHour"))
         if (capacity === undefined) { issue(sheet, row.row, label("capacityLbPerHour"), "required"); valid = false }
         else {
@@ -167,10 +164,11 @@ function parseCapacities(workbook: ExcelJS.Workbook, issue: AddProductionIssue):
             if (!parsed.success) { zodIssues(sheet, row.row, label("capacityLbPerHour"), parsed.error, issue); valid = false }
         }
         if (!valid) continue
-        const key = `${codeKey(sourceCode)}|${codeKey(templateCode)}|${stage}`
-        if (seen.has(key)) { issue(sheet, row.row, label("stage"), "duplicateCapacity", { source: sourceCode, template: templateCode }); continue }
+        const skuCode = sku!.success ? sku!.data : ""
+        const key = `${codeKey(templateCode)}|${skuCode}`
+        if (seen.has(key)) { issue(sheet, row.row, label("skuCode"), "duplicateCapacity", { sku: skuCode, template: templateCode }); continue }
         seen.add(key)
-        capacities.push({ row: row.row, sourceCode, templateCode, stage: stage!, inputState: inputState!, capacityLbPerHour: capacity! })
+        capacities.push({ row: row.row, templateCode, skuCode, capacityLbPerHour: capacity! })
     }
     return capacities
 }
@@ -202,7 +200,7 @@ function parseRoutes(workbook: ExcelJS.Workbook, issue: AddProductionIssue, issu
     const sheet = PRODUCTION_SHEETS.routes
     const label = (key: string) => header(ROUTE_COLUMNS, key)
     const routes = new Map<string, RouteDraft>()
-    for (const [code, rows] of groupBy(readSheet(workbook, sheet, ROUTE_COLUMNS, issue), "outputCode")) {
+    for (const [code, rows] of groupBy(readSheet(workbook, sheet, ROUTE_COLUMNS, issue, ROUTE_IGNORED_HEADERS), "outputCode")) {
         const first = rows[0].row
         if (!code) { for (const row of rows) issue(sheet, row.row, label("outputCode"), "required"); continue }
         const issuesBefore = issues.length
@@ -226,10 +224,7 @@ function parseRoutes(workbook: ExcelJS.Workbook, issue: AddProductionIssue, issu
             if (seenStages.has(stage)) { issue(sheet, row.row, label("stage"), "duplicateStage", { output: outputCode }); continue }
             seenStages.add(stage)
             if (!templateCode) { issue(sheet, row.row, label("templateCode"), "required"); continue }
-            const conversionPercentage = readNumber(row.cells.get("conversionPercentage"), true)
-            if (isAmbiguousPercentFraction(row.cells.get("conversionPercentage"))) { issue(sheet, row.row, label("conversionPercentage"), "percentFraction", { value: conversionPercentage }); continue }
-            if (conversionPercentage !== undefined && !(conversionPercentage > 0 && conversionPercentage <= 100)) { issue(sheet, row.row, label("conversionPercentage"), "conversion"); continue }
-            stages.push({ row: row.row, stage, templateCode, ...(conversionPercentage === undefined ? {} : { conversionPercentage }) })
+            stages.push({ row: row.row, stage, templateCode })
         }
         if (issues.length !== issuesBefore || !targetState) continue
         routes.set(code, { row: first, outputCode, outputName, ...(outputNameEn ? { outputNameEn } : {}), routeName: routeName || outputName, sourceCode, targetState, stages })
@@ -331,7 +326,7 @@ type ImportStatus = "created" | "existing"
 export interface ProductionImportOutcome {
     issues: RowIssue[]
     sources: { row: number; code: string; displayName: string; status: ImportStatus }[]
-    capacities: { row: number; sourceCode: string; templateCode: string; stage: string; capacityLbPerHour: number; status: ImportStatus }[]
+    capacities: { row: number; templateCode: string; skuCode: string; capacityLbPerHour: number; status: ImportStatus }[]
     routes: { row: number; outputCode: string; outputName: string; sourceCode: string; stages: number; costs: number; linked: boolean; costPerPound: number }[]
 }
 

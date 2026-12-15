@@ -18,7 +18,7 @@ import RawMaterial from "../../rawMaterial/models/RawMaterial.model"
 import { rawMaterialService } from "../../rawMaterial/services/rawMaterial.service"
 import RawMaterialTransformation from "../models/RawMaterialTransformation.model"
 import TransformationConfiguration from "../models/TransformationConfiguration.model"
-import TransformationLineCapacity from "../models/TransformationLineCapacity.model"
+import LineSkuCapacity from "../models/LineSkuCapacity.model"
 import UnprocessedRawMaterial from "../models/UnprocessedRawMaterial.model"
 import { PRODUCTION_SHEETS } from "../constants/productionImport.constant"
 import type { SaveLaborTemplateInput } from "../schemas/laborTemplate.schema"
@@ -38,16 +38,16 @@ const templateInput = (code: string): SaveLaborTemplateInput => ({ ...reference.
     positions: structuredClone(reference.example.positions), isActive: true, effectiveFrom: "2024-01-01", changeReason: "Synthetic", expectedVersion: 0 })
 const integration = ownedPostgresEnabled() ? describe : describe.skip
 
-// Libro de ejemplo: un origen, dos rendimientos y una ruta Recepción → Recorte con flete y un empaque.
+// Libro de ejemplo: un origen, dos rendimientos (línea + SKU de salida) y una ruta Recepción → Recorte con flete y un empaque.
 async function workbook(overrides: { sourceCost?: number; templateCode?: string } = {}) {
     const book = await loadWorkbookFromBuffer(await buildProductionImportTemplate({ templates: [], sources: [], hasRate: true }), { requireStyles: true })
     const add = (sheet: string, rows: unknown[][]) => { for (const row of rows) book.getWorksheet(sheet)!.addRow(row) }
     const template = overrides.templateCode ?? "T-REC"
     add(PRODUCTION_SHEETS.sources, [["PINA-MD2", "Piña MD2", "Fruta", overrides.sourceCost ?? 0.12, 45]])
-    add(PRODUCTION_SHEETS.capacities, [["PINA-MD2", template, "Recepción", "Materia prima", 20000], ["PINA-MD2", "T-RECORTE", "Recorte", "Materia prima", 1800]])
+    add(PRODUCTION_SHEETS.capacities, [[template, "PINA-REC", 20000], ["T-RECORTE", "pina-rec", 1800]])
     add(PRODUCTION_SHEETS.routes, [
-        ["PINA-REC", "Piña recortada", "Trimmed pineapple", "", "PINA-MD2", "Recortado", "Recepción", template, null],
-        ["PINA-REC", "", "", "", "", "", "Recorte", "T-RECORTE", null],
+        ["PINA-REC", "Piña recortada", "Trimmed pineapple", "", "PINA-MD2", "Recortado", "Recepción", template],
+        ["PINA-REC", "", "", "", "", "", "Recorte", "T-RECORTE"],
     ])
     add(PRODUCTION_SHEETS.costs, [["PINA-REC", 0.01, 10000, "Empaques", "Bolsa", "Por libra procesada", 0.005, null]])
     return writeWorkbookToBuffer(book as ExcelJS.Workbook)
@@ -59,7 +59,7 @@ integration("production workbook import — owned PostgreSQL", () => {
     let databaseName = ""
     let created = false
     let userId = 0
-    const counts = async () => [await UnprocessedRawMaterial.count(), await TransformationLineCapacity.count(), await TransformationConfiguration.count(), await RawMaterialTransformation.count(), await RawMaterial.count()]
+    const counts = async () => [await UnprocessedRawMaterial.count(), await LineSkuCapacity.count(), await TransformationConfiguration.count(), await RawMaterialTransformation.count(), await RawMaterial.count()]
 
     beforeAll(async () => {
         owner = new Client({ connectionString: process.env.TEST_DATABASE_URL! })
@@ -78,7 +78,7 @@ integration("production workbook import — owned PostgreSQL", () => {
     }, 60000)
 
     beforeEach(async () => {
-        await database!.query('TRUNCATE "transformationLineCapacities", "transformationConfigurationRevisions", "transformationConfigurations", "transformationExchangeRates", "rawMaterialTransformationCosts", "rawMaterialTransformations", "unprocessedRawMaterials", "rawMaterialTranslations", "rawMaterials" RESTART IDENTITY CASCADE')
+        await database!.query('TRUNCATE "lineSkuCapacities", "transformationConfigurationRevisions", "transformationConfigurations", "transformationExchangeRates", "rawMaterialTransformationCosts", "rawMaterialTransformations", "unprocessedRawMaterials", "rawMaterialTranslations", "rawMaterials" RESTART IDENTITY CASCADE')
         await database!.query('TRUNCATE "repackingCapacities", "laborTemplateRevisions", "laborTemplatePositions", "laborTemplates", "laborTemplateLines" RESTART IDENTITY CASCADE')
         await laborTemplateService.save(undefined, templateInput("T-REC"), userId)
         await laborTemplateService.save(undefined, templateInput("T-RECORTE"), userId)
@@ -126,7 +126,7 @@ integration("production workbook import — owned PostgreSQL", () => {
         await service.confirm(file, (await service.plan(file, userId)).previewHash, userId)
         const book = await loadWorkbookFromBuffer(await service.template())
         const catalog = book.getWorksheet(PRODUCTION_SHEETS.catalog)!
-        expect([catalog.getCell("A2").text, catalog.getCell("A3").text, catalog.getCell("G2").text]).toEqual(["T-REC", "T-RECORTE", "PINA-MD2"])
+        expect([catalog.getCell("A2").text, catalog.getCell("B2").text, catalog.getCell("B3").text, catalog.getCell("H2").text]).toEqual(["1LNDTA", "T-REC", "T-RECORTE", "PINA-MD2"])
     })
 
     test("loading the same workbook again skips identical rows and rejects the existing route without changing anything", async () => {
@@ -146,12 +146,15 @@ integration("production workbook import — owned PostgreSQL", () => {
         await database!.query('TRUNCATE "transformationConfigurationRevisions", "transformationConfigurations", "rawMaterialTransformationCosts", "rawMaterialTransformations", "rawMaterialTranslations", "rawMaterials" RESTART IDENTITY CASCADE')
         const file = await workbook({ sourceCost: 0.5, templateCode: "NO-EXISTE" })
         const preview = await service.plan(file, userId)
-        expect(preview.issues.map(issue => [issue.sheet, issue.row, issue.key])).toEqual([[PRODUCTION_SHEETS.sources, 2, "errors.production_import_sourceExists"]])
-        // El origen que falló no repite su error en rendimientos y rutas.
-        expect(preview.capacities).toEqual([])
+        expect(preview.issues.map(issue => [issue.sheet, issue.row, issue.key])).toEqual([
+            [PRODUCTION_SHEETS.sources, 2, "errors.production_import_sourceExists"],
+            [PRODUCTION_SHEETS.capacities, 2, "errors.production_import_templateNotFound"],
+        ])
+        // Los rendimientos no dependen del origen (línea + SKU); las rutas del origen que falló no repiten su error.
+        expect(preview.capacities.map(row => [row.templateCode, row.skuCode, row.status])).toEqual([["T-RECORTE", "PINA-REC", "existing"]])
         expect(preview.routes).toEqual([])
         const fresh = await workbook({ templateCode: "NO-EXISTE" })
-        await database!.query('TRUNCATE "transformationLineCapacities", "unprocessedRawMaterials" RESTART IDENTITY CASCADE')
+        await database!.query('TRUNCATE "lineSkuCapacities", "unprocessedRawMaterials" RESTART IDENTITY CASCADE')
         const unknown = await service.plan(fresh, userId)
         expect(unknown.issues.map(issue => [issue.sheet, issue.row, issue.key])).toEqual([
             [PRODUCTION_SHEETS.capacities, 2, "errors.production_import_templateNotFound"],

@@ -15,13 +15,15 @@ import LaborTemplateLine from "../models/LaborTemplateLine.model"
 import RawMaterialTransformation from "../models/RawMaterialTransformation.model"
 import TransformationConfiguration from "../models/TransformationConfiguration.model"
 import TransformationExchangeRate from "../models/TransformationExchangeRate.model"
-import TransformationLineCapacity from "../models/TransformationLineCapacity.model"
+import LineSkuCapacity from "../models/LineSkuCapacity.model"
 import UnprocessedRawMaterial from "../models/UnprocessedRawMaterial.model"
 import type { ProductionRouteOutputInput } from "../schemas/productionRouteOutput.schema"
 import { createInTransaction as createCapacityInTransaction } from "./lineCapacity.service"
 import { codeKey, createIssueCollector, planProductionWorkbook, summarize } from "./productionImportPlan"
 import type { AddProductionIssue, ParsedCapacity, ParsedRoute, ParsedSource, ProductionImportOutcome } from "./productionImportPlan"
 import { buildProductionImportTemplate } from "./productionImportTemplate"
+import { templateResolver } from "./lineTemplateResolver"
+import type { TemplateResolution } from "./lineTemplateResolver"
 import { saveRouteOutputInTransaction } from "./productionRouteOutput.service"
 import { lockOperationLabor, lockOperationSettings } from "./transformationConfiguration.service"
 import { acquireTransformationWriteLock } from "./transformationHistory"
@@ -62,49 +64,43 @@ async function importSources(sources: ParsedSource[], issue: AddProductionIssue,
     }
 }
 
-function templateFinder(transaction: Transaction) {
-    const cache = new Map<string, LaborTemplate | null>()
-    return async (code: string) => {
-        const key = codeKey(code)
-        if (!cache.has(key)) cache.set(key, await LaborTemplate.findOne({ where: lowerEquals("code", code), attributes: ["id", "code"], transaction }))
-        return cache.get(key)!
-    }
+// Plantilla de un código de línea o de plantilla; si no se puede resolver, anota el error y devuelve null.
+async function templateFor(resolution: TemplateResolution, report: (key: string, params: Record<string, unknown>) => void, code: string) {
+    if (resolution.status === "found") return resolution.template
+    if (resolution.status === "ambiguous") report("templateAmbiguous", { code, templates: resolution.codes.join(", ") })
+    else report("templateNotFound", { code })
+    return null
 }
 
-async function importCapacities(capacities: ParsedCapacity[], issue: AddProductionIssue, userId: number, transaction: Transaction, outcome: ProductionImportOutcome, failed: Set<string>) {
+async function importCapacities(capacities: ParsedCapacity[], issue: AddProductionIssue, userId: number, transaction: Transaction, outcome: ProductionImportOutcome, findTemplate: ReturnType<typeof templateResolver>) {
     const sheet = PRODUCTION_SHEETS.capacities
-    const findTemplate = templateFinder(transaction)
     for (const capacity of capacities) {
-        // Un origen que ya falló no repite su error en cada rendimiento.
-        if (failed.has(codeKey(capacity.sourceCode))) continue
-        const source = await UnprocessedRawMaterial.findOne({ where: lowerEquals("code", capacity.sourceCode), transaction })
-        if (!source) { issue(sheet, capacity.row, label(CAPACITY_COLUMNS, "sourceCode"), "sourceNotFound", { code: capacity.sourceCode }); continue }
-        const template = await findTemplate(capacity.templateCode)
-        if (!template) { issue(sheet, capacity.row, label(CAPACITY_COLUMNS, "templateCode"), "templateNotFound", { code: capacity.templateCode }); continue }
-        const base = { row: capacity.row, sourceCode: source.code, templateCode: template.code, stage: capacity.stage, capacityLbPerHour: capacity.capacityLbPerHour }
-        const existing = await TransformationLineCapacity.findOne({ where: { unprocessedRawMaterialId: source.id, templateId: template.id, stage: capacity.stage }, transaction })
+        const template = await templateFor(await findTemplate(capacity.templateCode), (key, params) => issue(sheet, capacity.row, label(CAPACITY_COLUMNS, "templateCode"), key, params), capacity.templateCode)
+        if (!template) continue
+        const base = { row: capacity.row, templateCode: template.code, skuCode: capacity.skuCode, capacityLbPerHour: capacity.capacityLbPerHour }
+        const existing = await LineSkuCapacity.findOne({ where: { templateId: template.id, skuCode: capacity.skuCode }, transaction })
         if (existing) {
-            if (existing.isActive && existing.inputState === capacity.inputState && sameAmount(existing.capacityLbPerHour, capacity.capacityLbPerHour)) outcome.capacities.push({ ...base, status: "existing" })
-            else issue(sheet, capacity.row, label(CAPACITY_COLUMNS, "capacityLbPerHour"), "capacityExists", { source: source.code, template: template.code })
+            if (existing.isActive && sameAmount(existing.capacityLbPerHour, capacity.capacityLbPerHour)) outcome.capacities.push({ ...base, status: "existing" })
+            else issue(sheet, capacity.row, label(CAPACITY_COLUMNS, "capacityLbPerHour"), "capacityExists", { sku: capacity.skuCode, template: template.code })
             continue
         }
-        const result = await inSavepoint(transaction, savepoint => createCapacityInTransaction({ unprocessedRawMaterialId: source.id as number, templateId: template.id as number,
-            stage: capacity.stage, inputState: capacity.inputState, capacityLbPerHour: capacity.capacityLbPerHour, isActive: true }, userId, savepoint))
+        const result = await inSavepoint(transaction, savepoint => createCapacityInTransaction({ templateId: template.id as number, skuCode: capacity.skuCode,
+            capacityLbPerHour: capacity.capacityLbPerHour, isPrimary: false, isActive: true }, userId, savepoint))
         if ("error" in result) { reportError(issue, sheet, capacity.row, label(CAPACITY_COLUMNS, "templateCode"), result.error); continue }
         outcome.capacities.push({ ...base, status: "created" })
     }
 }
 
-async function importRoute(route: ParsedRoute, issue: AddProductionIssue, userId: number, transaction: Transaction, findTemplate: ReturnType<typeof templateFinder>, outcome: ProductionImportOutcome) {
+async function importRoute(route: ParsedRoute, issue: AddProductionIssue, userId: number, transaction: Transaction, findTemplate: ReturnType<typeof templateResolver>, outcome: ProductionImportOutcome) {
     const sheet = PRODUCTION_SHEETS.routes
     const field = (key: string) => label(ROUTE_COLUMNS, key)
     const source = await UnprocessedRawMaterial.findOne({ where: lowerEquals("code", route.sourceCode), transaction })
     if (!source) { issue(sheet, route.row, field("sourceCode"), "sourceNotFound", { code: route.sourceCode }); return }
     const stages = []
     for (const stage of route.stages) {
-        const template = await findTemplate(stage.templateCode)
-        if (!template) { issue(sheet, stage.row, field("templateCode"), "templateNotFound", { code: stage.templateCode }); continue }
-        stages.push({ stage: stage.stage, templateId: template.id as number, ...(stage.conversionPercentage === undefined ? {} : { conversionPercentage: stage.conversionPercentage }) })
+        const template = await templateFor(await findTemplate(stage.templateCode), (key, params) => issue(sheet, stage.row, field("templateCode"), key, params), stage.templateCode)
+        if (!template) continue
+        stages.push({ stage: stage.stage, templateId: template.id as number })
     }
     if (stages.length !== route.stages.length) return
     const duplicate = await TransformationConfiguration.findOne({ where: { [Op.and]: [lowerEquals("sourceCode", source.code), lowerEquals("targetCode", route.outputCode)] }, attributes: ["displayName"], transaction })
@@ -143,12 +139,12 @@ async function execute(buffer: Buffer, userId: number, transaction: Transaction)
     await lockOperationLabor(transaction)
     const failedSources = new Set<string>()
     await importSources(plan.sources, issue, transaction, outcome, failedSources)
-    await importCapacities(plan.capacities, issue, userId, transaction, outcome, failedSources)
+    const findTemplate = templateResolver(transaction)
+    await importCapacities(plan.capacities, issue, userId, transaction, outcome, findTemplate)
     if (plan.routes.length && !await TransformationExchangeRate.findByPk(1, { transaction })) {
         issue(PRODUCTION_SHEETS.routes, plan.routes[0].row, label(ROUTE_COLUMNS, "outputCode"), "rateRequired")
         return outcome
     }
-    const findTemplate = templateFinder(transaction)
     for (const route of plan.routes) {
         if (failedSources.has(codeKey(route.sourceCode))) continue
         await importRoute(route, issue, userId, transaction, findTemplate, outcome)
@@ -194,7 +190,7 @@ async function template() {
         TransformationExchangeRate.findByPk(1),
     ])
     return buildProductionImportTemplate({
-        templates: templates.map(row => ({ code: row.code, displayName: row.displayName, resourceType: row.resourceType, lineName: row.line?.displayName ?? "", shift: row.line?.shift ?? "" })),
+        templates: templates.map(row => ({ code: row.code, lineCode: row.line?.code ?? "", displayName: row.displayName, resourceType: row.resourceType, lineName: row.line?.displayName ?? "", shift: row.line?.shift ?? "" })),
         sources: sources.map(row => ({ code: row.code, displayName: row.displayName, costPerPound: Number(row.costPerPound), yieldPercentage: row.yieldPercentage == null ? null : Number(row.yieldPercentage) })),
         hasRate: !!rate,
     })

@@ -34,15 +34,14 @@ export const SOURCE_COLUMNS: ProductionColumn<"code" | "displayName" | "ingredie
     { key: "yieldPercentage", header: "Recuperación (%)", aliases: ["recuperacion", "rendimiento (%)", "rendimiento"], required: true, width: 18, note: "Libras de producto por cada 100 lb que entran (por ejemplo 45 o 45 %). Es una sola por origen: si dos cortes rinden distinto, son dos orígenes." },
 ]
 
-export const CAPACITY_COLUMNS: ProductionColumn<"sourceCode" | "templateCode" | "stage" | "inputState" | "capacityLbPerHour">[] = [
-    { key: "sourceCode", header: "Código de origen", aliases: ["origen"], required: true, width: 20, note: "Código de un origen de la hoja Orígenes o de uno que ya existe en el sistema." },
-    { key: "templateCode", header: "Código de plantilla", aliases: ["plantilla"], required: true, width: 22, note: "Código de una plantilla activa (cuadrilla, equipo o energía). Vea la hoja Catálogo." },
-    { key: "stage", header: "Etapa", required: true, width: 22, note: "Recepción, Lavado, Recorte, Proceso o Túnel." },
-    { key: "inputState", header: "Medido en", aliases: ["estado de medida", "medido en estado"], required: true, width: 20, note: "Estado del producto en que se miden las libras por hora: Materia prima, Lavado, Recortado, Congelado o Semielaborado." },
-    { key: "capacityLbPerHour", header: "Libras por hora", aliases: ["lb/h", "lb por hora"], required: true, width: 16, note: "Libras que procesa la plantilla por hora en esa etapa, hasta 4 decimales." },
+// Mismo formato que el archivo de rendimientos de planta: línea + SKU + libras por hora (en libras de ese SKU).
+export const CAPACITY_COLUMNS: ProductionColumn<"templateCode" | "skuCode" | "capacityLbPerHour">[] = [
+    { key: "templateCode", header: "Código de línea", aliases: ["codigo linea", "linea", "codigo de plantilla", "codigo plantilla", "plantilla"], required: true, width: 20, note: "Código de la línea de planta (por ejemplo 1REM2A) o de su plantilla (MOD-1REM2A). Vea la hoja Catálogo." },
+    { key: "skuCode", header: "Código de SKU", aliases: ["codigo sku", "sku"], required: true, width: 22, note: "SKU que sale de la línea: el código de la materia prima procesada (salida de una ruta) o del producto. Puede cargarse antes de que exista." },
+    { key: "capacityLbPerHour", header: "Libras por hora", aliases: ["lb/h", "lb por hora", "rendimiento", "rendimieto", "rendimiento (lb/h)"], required: true, width: 16, note: "Libras de ese SKU que saca la línea por hora, hasta 4 decimales." },
 ]
 
-export const ROUTE_COLUMNS: ProductionColumn<"outputCode" | "outputName" | "outputNameEn" | "routeName" | "sourceCode" | "targetState" | "stage" | "templateCode" | "conversionPercentage">[] = [
+export const ROUTE_COLUMNS: ProductionColumn<"outputCode" | "outputName" | "outputNameEn" | "routeName" | "sourceCode" | "targetState" | "stage" | "templateCode">[] = [
     { key: "outputCode", header: "Código de salida", aliases: ["codigo mp procesada", "salida"], required: true, width: 20, note: "Código de la materia prima procesada que produce la ruta. Escriba una fila por etapa con el mismo código de salida." },
     { key: "outputName", header: "Nombre de salida", aliases: ["nombre mp procesada"], width: 34, note: "Nombre de la materia prima procesada. Basta en la primera fila de la ruta." },
     { key: "outputNameEn", header: "Nombre de salida (inglés)", aliases: ["nombre de salida (ingles)", "nombre ingles"], width: 30, note: "Opcional. Basta en la primera fila de la ruta." },
@@ -50,9 +49,10 @@ export const ROUTE_COLUMNS: ProductionColumn<"outputCode" | "outputName" | "outp
     { key: "sourceCode", header: "Código de origen", aliases: ["origen"], width: 20, note: "Origen del que sale el producto. Basta en la primera fila de la ruta." },
     { key: "targetState", header: "Estado de salida", width: 18, note: "Estado del producto terminado: Lavado, Recortado, Congelado o Semielaborado. Basta en la primera fila." },
     { key: "stage", header: "Etapa", required: true, width: 22, note: "Una etapa por fila: Recepción, Lavado, Recorte, Proceso o Túnel. Cada etapa una sola vez por ruta." },
-    { key: "templateCode", header: "Código de plantilla", aliases: ["plantilla"], required: true, width: 22, note: "Plantilla que hace esta etapa. Debe tener su rendimiento en la hoja Rendimientos por línea (o ya en el sistema)." },
-    { key: "conversionPercentage", header: "Conversión (%)", aliases: ["conversion", "% conversion"], width: 16, note: "Solo si las libras por hora de esa etapa se miden en un estado intermedio (por ejemplo Recortado para un Congelado). En los demás casos déjelo vacío: lo calcula el sistema." },
+    { key: "templateCode", header: "Código de plantilla", aliases: ["plantilla", "codigo de linea", "codigo linea", "linea"], required: true, width: 22, note: "Plantilla (o código de línea) que hace esta etapa. Necesita su rendimiento para el Código de salida en la hoja Rendimientos por línea (o ya en el sistema)." },
 ]
+// Columna de versiones anteriores del libro: se ignora (el rendimiento ya se mide en libras de la salida).
+export const ROUTE_IGNORED_HEADERS = ["conversion (%)", "conversion", "% conversion"]
 
 export const COST_COLUMNS: ProductionColumn<"outputCode" | "freightPerPound" | "inputQuantityPounds" | "category" | "conceptName" | "costBasis" | "amount" | "poundsPerUnit">[] = [
     { key: "outputCode", header: "Código de salida", aliases: ["salida"], required: true, width: 20, note: "El mismo código de salida de la hoja Rutas. Cada ruta necesita al menos una fila aquí (con el flete)." },

@@ -15,7 +15,7 @@ const imported: SetupRawMaterial = { id: 2, rawMaterialId: 11, code: "PCI-PIN", 
 function variant(overrides: Partial<SetupVariant> = {}): SetupVariant {
     return { id: 1, skuCode: "SKU-1", presentation: { id: 3, displayLabel: "Bolsa 1 lb", netWeightGrams: 453.59 }, bagsPerBox: 10, defaultFulfillmentRoute: "warehouse",
         fulfillmentRoute: "warehouse", fulfillmentSource: "sku", packaging: { unit: 1, intermediate: 1, pallet: 0, usesPalletKit: true },
-        repacking: { status: "ready", templateCode: "REEMP", templateName: "Reempaque", capacityLbPerHour: 1200, valueUsdPerPound: 0.01, isProvisional: true, general: true },
+        repacking: { status: "ready", templateCode: "REEMP", templateName: "Reempaque", capacityLbPerHour: 1200, valueUsdPerPound: 0.01, isProvisional: true, general: true, bySku: false },
         ...overrides }
 }
 

@@ -5,7 +5,7 @@ jest.mock("../models/TransformationExchangeRate.model", () => ({ __esModule: tru
 jest.mock("../models/LaborTemplate.model", () => ({ __esModule: true, default: { findByPk: jest.fn(), findAll: jest.fn() } }))
 jest.mock("../models/LaborTemplateLine.model", () => ({ __esModule: true, default: {} }))
 jest.mock("../models/UnprocessedRawMaterial.model", () => ({ __esModule: true, default: { findOne: jest.fn() } }))
-jest.mock("./lineCapacityLookup", () => ({ ...jest.requireActual("./lineCapacityLookup"), capacitiesForSource: jest.fn() }))
+jest.mock("./lineCapacityLookup", () => ({ ...jest.requireActual("./lineCapacityLookup"), capacitiesForSku: jest.fn() }))
 import sequelize from "../../../database/connection"
 import TransformationConfiguration from "../models/TransformationConfiguration.model"
 import TransformationConfigurationRevision from "../models/TransformationConfigurationRevision.model"
@@ -17,19 +17,20 @@ import type { OperationConfigurationInput } from "../schemas/transformationOpera
 import { operationRateSchema } from "../schemas/transformationOperation.schema"
 import { rateChangeNeedsConfirmation } from "../constants/exchangeRate.constant"
 import { Op } from "sequelize"
-import { capacitiesForSource } from "./lineCapacityLookup"
+import { capacitiesForSku } from "./lineCapacityLookup"
 
 const mock = (fn: unknown) => fn as jest.Mock
 const transaction = { id: "tx" }
 const input: OperationConfigurationInput = { displayName: "Synthetic", sourceCode: "RAW", sourceName: "Raw", targetCode: "OUT", targetName: "Output", targetState: "frozen", isActive: true, expectedVersion: 0,
     stages: [{ stage: "reception", templateId: 1, conversionPercentage: 45 }] }
-// Catálogo de rendimientos por línea simulado: plantilla:etapa -> lb/h y estado de medida.
-const capacity = (inputState: string, capacityLbPerHour: number, isActive = true) => ({ id: capacityLbPerHour, revision: 2, inputState, capacityLbPerHour, isActive })
+// Catálogo de rendimientos por línea simulado (plantilla + SKU de salida): plantilla -> lb/h, medidas en libras de
+// la salida (el estado es el de salida de la ruta).
+const capacity = (capacityLbPerHour: number, isActive = true) => ({ id: capacityLbPerHour, revision: 2, inputState: "frozen", capacityLbPerHour, isActive })
 let capacities = new Map<string, ReturnType<typeof capacity>>()
 beforeEach(() => {
     jest.resetAllMocks()
-    capacities = new Map([["1:reception", capacity("raw_material", 20000)], ["2:washing", capacity("washed", 12000)], ["3:trimming", capacity("frozen", 2000)]])
-    mock(capacitiesForSource).mockImplementation(async () => capacities)
+    capacities = new Map([["1", capacity(20000)], ["2", capacity(12000)], ["3", capacity(2000)]])
+    mock(capacitiesForSku).mockImplementation(async () => capacities)
     mock(sequelize.transaction).mockImplementation(async operation => operation(transaction))
     mock(TransformationConfiguration.findByPk).mockResolvedValue(null)
     mock(TransformationConfiguration.create).mockImplementation(async values => ({ id: 1, ...values }))
@@ -74,7 +75,8 @@ test("maintenance search is paginated in the database and covers product codes a
 test("an individual configuration can be opened directly without a transformation", async () => {
     mock(TransformationConfiguration.findByPk).mockResolvedValue({ ...input, id: 3, revision: 4 })
     // Cada etapa se devuelve con el rendimiento vigente del catálogo, para mostrarlo y verificarlo.
-    expect(await service.get(3)).toMatchObject({ id: 3, revision: 4, stages: [{ stage: "reception", templateId: 1, capacityLbPerHour: 20000, inputState: "raw_material", capacityId: 20000, capacityRevision: 2 }] })
+    expect(await service.get(3)).toMatchObject({ id: 3, revision: 4, stages: [{ stage: "reception", templateId: 1, capacityLbPerHour: 20000, inputState: "frozen", capacityId: 20000, capacityRevision: 2 }] })
+    expect(capacitiesForSku).toHaveBeenCalledWith("OUT", "frozen", undefined)
     capacities.clear()
     expect((await service.get(3)).stages[0]).toMatchObject({ capacityLbPerHour: null, inputState: null, capacityId: null })
     mock(TransformationConfiguration.findByPk).mockResolvedValue(null)
@@ -82,29 +84,27 @@ test("an individual configuration can be opened directly without a transformatio
 })
 test("writes configuration and immutable revision together, with an authoritative author", async () => {
     const result = await service.save(undefined, input, 7)
-    // Recepción se mide en materia prima: su % no se guarda, lo pone el rendimiento de cada transformación.
-    // Las lb/h no se guardan en la configuración: solo la referencia a la plantilla.
+    // Ni las lb/h ni un % de conversión se guardan en la configuración: solo la referencia a la plantilla.
     const stored = { ...input, stages: [{ stage: "reception", templateId: 1 }] }
     expect(result).toMatchObject({ id: 1, revision: 1, stages: [{ stage: "reception", templateId: 1, capacityLbPerHour: 20000 }] })
     expect(result.stages[0]).not.toHaveProperty("conversionPercentage")
     expect(TransformationConfiguration.create).toHaveBeenCalledWith(expect.objectContaining({ updatedByUserId: 7, revision: 1 }), { transaction })
     expect(TransformationConfigurationRevision.create).toHaveBeenCalledWith({ configurationId: 1, revision: 1, snapshot: stored, createdByUserId: 7 }, { transaction })
 })
-test("only intermediate stages keep their own conversion; output-state stages are always 100%", async () => {
+test("every stage is measured in pounds of the route output: no stage keeps its own conversion", async () => {
     const stages = [
         { stage: "reception" as const, templateId: 1, conversionPercentage: 45 },
         { stage: "washing" as const, templateId: 2, conversionPercentage: 60 },
-        { stage: "trimming" as const, templateId: 3, conversionPercentage: 80 },
+        { stage: "trimming" as const, templateId: 3 },
     ]
     const result = await service.save(undefined, { ...input, stages }, 7)
-    expect(result.stages.map(stage => stage.conversionPercentage)).toEqual([undefined, 60, undefined])
-    // El estado de medida del catálogo decide si el % propio es obligatorio.
-    await expect(service.save(undefined, { ...input, stages: [{ stage: "washing", templateId: 2 }] }, 7))
-        .rejects.toMatchObject({ statusCode: 422, key: "errors.transformation_conversion_required" })
+    expect(result.stages.map(stage => stage.conversionPercentage)).toEqual([undefined, undefined, undefined])
+    // El rendimiento se busca por la plantilla y el SKU de salida de la ruta.
+    expect(capacitiesForSku).toHaveBeenCalledWith("OUT", "frozen", transaction)
 })
 test("an active configuration requires an active throughput in the line capacity catalog for every stage", async () => {
-    capacities.set("1:reception", capacity("raw_material", 20000, false))
-    await expect(service.save(undefined, input, 7)).rejects.toMatchObject({ statusCode: 422, key: "errors.transformation_line_capacity_missing", params: { source: "RAW" } })
+    capacities.set("1", capacity(20000, false))
+    await expect(service.save(undefined, input, 7)).rejects.toMatchObject({ statusCode: 422, key: "errors.transformation_line_capacity_missing", params: { sku: "OUT" } })
     capacities.clear()
     await expect(service.save(undefined, input, 7)).rejects.toMatchObject({ key: "errors.transformation_line_capacity_missing" })
     expect(TransformationConfiguration.create).not.toHaveBeenCalled()

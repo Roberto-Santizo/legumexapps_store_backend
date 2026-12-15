@@ -11,7 +11,7 @@ import LaborTemplate from "../models/LaborTemplate.model"
 import LaborTemplateLine from "../models/LaborTemplateLine.model"
 import UnprocessedRawMaterial from "../models/UnprocessedRawMaterial.model"
 import { conversionIsDerived, operationConfigurationSchema, operationRateSchema, storedOperationStageSchema } from "../schemas/transformationOperation.schema"
-import { capacitiesForSource, capacityKey, requireCapacity } from "./lineCapacityLookup"
+import { capacitiesForSku, capacityKey, requireCapacity } from "./lineCapacityLookup"
 import { templateHourlyCostGtq } from "./templateEquipment"
 import { RATE_CHANGE_CONFIRM_PERCENT, rateChangeNeedsConfirmation, rateChangePercent } from "../constants/exchangeRate.constant"
 import type { OperationConfigurationInput, OperationRateInput, OperationOptionsQuery } from "../schemas/transformationOperation.schema"
@@ -36,13 +36,13 @@ type ConfigurationDto = ReturnType<typeof configurationDto>
 // Agrega a cada etapa el rendimiento vigente del catálogo (null si falta o está inactivo), para que
 // el cliente lo muestre y lo envíe de vuelta como versión esperada.
 async function withCapacities(rows: ConfigurationDto[], transaction?: Transaction) {
-    const bySource = new Map<string, Awaited<ReturnType<typeof capacitiesForSource>>>()
+    const byOutput = new Map<string, Awaited<ReturnType<typeof capacitiesForSku>>>()
+    const outputKey = (row: ConfigurationDto) => `${row.targetCode.trim().toUpperCase()}:${row.targetState}`
     for (const row of rows) {
-        const key = row.sourceCode.toLowerCase()
-        if (!bySource.has(key)) bySource.set(key, await capacitiesForSource(row.sourceCode, transaction))
+        if (!byOutput.has(outputKey(row))) byOutput.set(outputKey(row), await capacitiesForSku(row.targetCode, row.targetState, transaction))
     }
     return rows.map(row => ({ ...row, stages: row.stages.map(stage => {
-        const capacity = bySource.get(row.sourceCode.toLowerCase())!.get(capacityKey(stage.templateId, stage.stage))
+        const capacity = byOutput.get(outputKey(row))!.get(capacityKey(stage.templateId))
         const active = capacity?.isActive ? capacity : null
         return { ...stage, capacityId: active?.id ?? null, capacityRevision: active?.revision ?? null,
             capacityLbPerHour: active?.capacityLbPerHour ?? null, inputState: active?.inputState ?? null }
@@ -113,10 +113,10 @@ export async function saveConfigurationInTransaction(id: number | undefined, val
     const deactivatesLegacy = !input.isActive && existing?.sourceCode === input.sourceCode
     if (!source && !deactivatesLegacy) throw new AppError(422, "errors.transformation_source_not_found", { code: input.sourceCode })
     const canonical = source ? { ...input, sourceCode: source.code, sourceName: source.displayName } : input
-    // Cada etapa toma sus lb/h y su estado de medida del catálogo de rendimientos por línea. Una
-    // configuración activa exige ese rendimiento vigente; el % propio solo se guarda (y se exige)
-    // cuando ese estado es intermedio. Al desactivar se conservan las referencias tal cual.
-    const capacities = await capacitiesForSource(canonical.sourceCode, transaction)
+    // Cada etapa toma sus lb/h del catálogo de rendimientos por línea: plantilla + SKU de salida de la ruta,
+    // medidas en libras de ese SKU (conversión 100 %). Una configuración activa exige ese rendimiento vigente.
+    // Al desactivar se conservan las referencias tal cual.
+    const capacities = await capacitiesForSku(canonical.targetCode, canonical.targetState, transaction)
     const templates = input.isActive ? new Map((await LaborTemplate.findAll({ where: { id: canonical.stages.map(stage => stage.templateId) },
         include: [{ model: LaborTemplateLine, as: "line" }], transaction })).map(row => [row.id as number, row])) : new Map<number, LaborTemplate>()
     const stages = []
@@ -124,7 +124,7 @@ export async function saveConfigurationInTransaction(id: number | undefined, val
         if (!input.isActive) { stages.push(stage); continue }
         const template = templates.get(stage.templateId)
         if (!template?.isActive || !template.line?.isActive) throw new AppError(422, "errors.transformation_template_unavailable")
-        const capacity = requireCapacity(capacities, stage.templateId, stage.stage, { template: template.code, source: canonical.sourceCode })
+        const capacity = requireCapacity(capacities, stage.templateId, stage.stage, { template: template.code, sku: canonical.targetCode })
         const { conversionPercentage, ...reference } = stage
         if (conversionIsDerived(capacity.inputState, canonical.targetState)) { stages.push(reference); continue }
         if (conversionPercentage === undefined) throw new AppError(422, "errors.transformation_conversion_required", { template: template.code })

@@ -32,7 +32,7 @@ import LaborTemplateRevision from "../features/rawMaterialTransformation/models/
 import TransformationConfiguration from "../features/rawMaterialTransformation/models/TransformationConfiguration.model"
 import TransformationConfigurationRevision from "../features/rawMaterialTransformation/models/TransformationConfigurationRevision.model"
 import TransformationExchangeRate from "../features/rawMaterialTransformation/models/TransformationExchangeRate.model"
-import TransformationLineCapacity from "../features/rawMaterialTransformation/models/TransformationLineCapacity.model"
+import LineSkuCapacity from "../features/rawMaterialTransformation/models/LineSkuCapacity.model"
 import RepackingCapacity from "../features/rawMaterialTransformation/models/RepackingCapacity.model"
 import Ingredient from "../features/ingredient/models/Ingredient.model"
 import IngredientTranslation from "../features/ingredient/models/IngredientTranslation.model"
@@ -93,7 +93,7 @@ export const databaseModels = [
         TransformationConfiguration,
         TransformationConfigurationRevision,
         TransformationExchangeRate,
-        TransformationLineCapacity,
+        LineSkuCapacity,
         RepackingCapacity,
         Ingredient,
         IngredientTranslation,

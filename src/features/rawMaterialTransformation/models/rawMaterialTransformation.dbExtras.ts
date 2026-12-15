@@ -12,9 +12,9 @@ export const rawMaterialTransformationChecks = [
         "expression": "\"capacityLbPerHour\">0 AND \"revision\">0"
     },
     {
-        "table": "transformationLineCapacities",
-        "name": "transformationLineCapacities_values_check",
-        "expression": "\"capacityLbPerHour\">0 AND \"revision\">0 AND stage IN ('reception','washing','trimming','processing','freezing') AND \"inputState\" IN ('raw_material','washed','trimmed','frozen','semi_processed')"
+        "table": "lineSkuCapacities",
+        "name": "lineSkuCapacities_values_check",
+        "expression": "\"capacityLbPerHour\">0 AND \"revision\">0 AND btrim(\"skuCode\")<>'' AND \"skuCode\"=upper(btrim(\"skuCode\"))"
     },
     {
         "table": "laborTemplates",

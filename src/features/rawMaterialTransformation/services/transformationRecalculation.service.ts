@@ -11,7 +11,7 @@ import RawMaterialTransformation from "../models/RawMaterialTransformation.model
 import RawMaterialTransformationCost from "../models/RawMaterialTransformationCost.model"
 import TransformationConfiguration from "../models/TransformationConfiguration.model"
 import TransformationExchangeRate from "../models/TransformationExchangeRate.model"
-import TransformationLineCapacity from "../models/TransformationLineCapacity.model"
+import LineSkuCapacity from "../models/LineSkuCapacity.model"
 import UnprocessedRawMaterial from "../models/UnprocessedRawMaterial.model"
 import type { TransformationRevisionTrigger } from "../models/RawMaterialTransformationRevision.model"
 import type { OperationSnapshot } from "../schemas/transformationOperation.schema"
@@ -34,7 +34,7 @@ export type RecalculationTrigger =
     | { kind: "manual"; transformationId: number }
     | { kind: "exchange_rate" }
     | { kind: "configuration"; configurationId: number }
-    | { kind: "line_capacity"; capacityId: number; sourceId: number; templateId: number; stage: string; previousCapacityLbPerHour: number | null; previousInputState: string | null }
+    | { kind: "line_capacity"; capacityId: number; templateId: number; skuCode: string; previousCapacityLbPerHour: number | null }
 
 export interface RecalculatedTransformation {
     transformationId: number
@@ -98,21 +98,21 @@ async function context(trigger: RecalculationTrigger, transaction: Transaction):
                     depreciationHourlyCostGtq: templateDepreciation(template)?.hourlyCostGtq ?? null } }
         }
         case "line_capacity": {
-            const capacity = await TransformationLineCapacity.findByPk(trigger.capacityId, { include: [{ model: UnprocessedRawMaterial, as: "source" }, { model: LaborTemplate, as: "template" }], transaction })
-            if (!capacity) throw new NotFoundError("TransformationLineCapacity", trigger.capacityId)
+            const capacity = await LineSkuCapacity.findByPk(trigger.capacityId, { include: [{ model: LaborTemplate, as: "template" }], transaction })
+            if (!capacity) throw new NotFoundError("LineSkuCapacity", trigger.capacityId)
             const value = Number(capacity.capacityLbPerHour)
-            const inputState = capacity.inputState as OperationSnapshot["stages"][number]["inputState"]
-            // Reemplaza las lb/h (y el estado en que se miden) de las etapas de esa plantilla y etapa;
-            // costo de plantilla, conversión propia y tasa guardados se conservan.
+            // Reemplaza las lb/h de las etapas de esa plantilla (medidas en libras del SKU de salida: el estado
+            // es el de salida, conversión 100 %); costo de plantilla y tasa guardados se conservan.
             const adjust = (snapshot: OperationSnapshot): OperationSnapshot => ({ ...snapshot, stages: snapshot.stages.map(stage =>
-                stage.templateId !== capacity.templateId || stage.stage !== capacity.stage ? stage : {
-                    ...stage, inputState, capacityLbPerHour: value, baseCapacityLbPerHour: value, capacityId: capacity.id as number, capacityRevision: capacity.revision,
+                stage.templateId !== capacity.templateId ? stage : {
+                    ...stage, inputState: snapshot.configuration.targetState, capacityLbPerHour: value, baseCapacityLbPerHour: value,
+                    conversionPercentage: 100, baseConversionPercentage: 100, capacityId: capacity.id as number, capacityRevision: capacity.revision,
                 }) })
             const previous = trigger.previousCapacityLbPerHour == null ? "sin dato" : `${toDecimal(trigger.previousCapacityLbPerHour).toFixed()} lb/h`
             return { trigger, revisionTrigger: "line_capacity", adjust,
-                reason: `Cambio de rendimiento de ${capacity.template.code} (${capacity.stage}) con ${capacity.source.code}: ${previous} → ${toDecimal(value).toFixed()} lb/h`,
-                reference: { capacityId: capacity.id, capacityRevision: capacity.revision, templateId: capacity.templateId, sourceCode: capacity.source.code, stage: capacity.stage,
-                    previousCapacityLbPerHour: trigger.previousCapacityLbPerHour, capacityLbPerHour: value, previousInputState: trigger.previousInputState, inputState } }
+                reason: `Cambio de rendimiento de ${capacity.template.code} con el SKU ${capacity.skuCode}: ${previous} → ${toDecimal(value).toFixed()} lb/h`,
+                reference: { capacityId: capacity.id, capacityRevision: capacity.revision, templateId: capacity.templateId, skuCode: capacity.skuCode,
+                    previousCapacityLbPerHour: trigger.previousCapacityLbPerHour, capacityLbPerHour: value } }
         }
         case "manual":
             return { trigger, revisionTrigger: "manual_recalculation", reason: "Recálculo manual con los datos guardados", reference: null, adjust: unchanged }
@@ -147,7 +147,10 @@ function affectedWhere(trigger: RecalculationTrigger): WhereOptions {
         case "source_cost": return { unprocessedRawMaterialId: trigger.sourceId }
         case "labor_template": return { [Op.and]: [containsStage({ templateId: trigger.templateId })] }
         case "manual": return { id: trigger.transformationId }
-        case "line_capacity": return { [Op.and]: [{ unprocessedRawMaterialId: trigger.sourceId }, containsStage({ templateId: trigger.templateId, stage: trigger.stage })] }
+        case "line_capacity": return { [Op.and]: [
+            literal(`upper(btrim("RawMaterialTransformation"."operationSnapshot"->'configuration'->>'targetCode')) = ${sequelize.escape(trigger.skuCode)}`),
+            containsStage({ templateId: trigger.templateId }),
+        ] }
         case "exchange_rate": return { operationSnapshot: { [Op.ne]: null } }
         case "configuration": return { [Op.or]: [
             containsStage({ configurationId: trigger.configurationId }),

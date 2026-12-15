@@ -5,7 +5,7 @@ import { planProductionWorkbook, readNumber } from "./productionImportPlan"
 import { buildProductionImportTemplate } from "./productionImportTemplate"
 
 const catalog = {
-    templates: [{ code: "MOD-1LMPRA", displayName: "Recorte piña", resourceType: "labor", lineName: "Recorte", shift: "AM" }],
+    templates: [{ code: "MOD-1LMPRA", lineCode: "1LMPRA", displayName: "Recorte piña", resourceType: "labor", lineName: "Recorte", shift: "AM" }],
     sources: [{ code: "MANGO-TA", displayName: "Mango Tommy", costPerPound: 0.2, yieldPercentage: 50 }],
     hasRate: true,
 }
@@ -17,12 +17,12 @@ async function pineapple() {
     const workbook = await template()
     add(workbook, PRODUCTION_SHEETS.sources, [["PINA-MD2", "Piña MD2", "Fruta", 0.12, "45%"]])
     add(workbook, PRODUCTION_SHEETS.capacities, [
-        ["PINA-MD2", "MOD-1LMPRA", "Recorte", "Materia prima", 1800],
-        ["pina-md2", "CONG-IQ1", "Túnel (congelado)", "recortado", "2,500"],
+        ["1LNDTA", "PINA-CUB-IQF", 2200],
+        ["mod-1piq1a", " pina-cub-iqf ", "2,500"],
     ])
     add(workbook, PRODUCTION_SHEETS.routes, [
-        ["PINA-CUB-IQF", "Piña en cubos IQF", "IQF pineapple chunks", "", "PINA-MD2", "Congelado", "Recorte", "MOD-1LMPRA", null],
-        ["pina-cub-iqf", "", "", "", "", "", "tunel", "CONG-IQ1", 100],
+        ["PINA-CUB-IQF", "Piña en cubos IQF", "IQF pineapple chunks", "", "PINA-MD2", "Congelado", "Recorte", "1LNDTA"],
+        ["pina-cub-iqf", "", "", "", "", "", "tunel", "MOD-1PIQ1A"],
     ])
     add(workbook, PRODUCTION_SHEETS.costs, [
         ["PINA-CUB-IQF", "$0.02", 10000, "Empaques", "Bolsa 40 lb", "Por unidad", 0.85, 40],
@@ -40,7 +40,8 @@ test("the downloadable workbook has the sheets in flow order, the documented hea
         expect(workbook.getWorksheet(sheet)!.getRow(1).values).toEqual([undefined, ...columns.map(column => column.header)])
         expect(workbook.getWorksheet(sheet)!.rowCount).toBe(1)
     }
-    expect(workbook.getWorksheet(PRODUCTION_SHEETS.catalog)!.getCell("A2").text).toBe("MOD-1LMPRA")
+    // El catálogo lista el código de línea (el que usa planta) y el de su plantilla.
+    expect([workbook.getWorksheet(PRODUCTION_SHEETS.catalog)!.getCell("A2").text, workbook.getWorksheet(PRODUCTION_SHEETS.catalog)!.getCell("B2").text]).toEqual(["1LMPRA", "MOD-1LMPRA"])
     // Una plantilla sin llenar no carga nada: se informa que está vacía, sin errores de encabezados.
     expect(keys(planProductionWorkbook(workbook))).toEqual([`${PRODUCTION_SHEETS.sources}:2:empty`])
 })
@@ -49,11 +50,12 @@ test("reads a complete flow: list words without accents or case, percentages, cu
     const plan = planProductionWorkbook(await pineapple())
     expect(plan.issues).toEqual([])
     expect(plan.sources).toEqual([{ row: 2, input: { code: "PINA-MD2", displayName: "Piña MD2", ingredientType: "fruit", costPerPound: 0.12, yieldPercentage: 45 } }])
-    expect(plan.capacities.map(({ stage, inputState, capacityLbPerHour }) => [stage, inputState, capacityLbPerHour])).toEqual([["trimming", "raw_material", 1800], ["freezing", "trimmed", 2500]])
+    // Línea + SKU (en mayúsculas) + lb/h, como el archivo de planta.
+    expect(plan.capacities.map(({ templateCode, skuCode, capacityLbPerHour }) => [templateCode, skuCode, capacityLbPerHour])).toEqual([["1LNDTA", "PINA-CUB-IQF", 2200], ["mod-1piq1a", "PINA-CUB-IQF", 2500]])
     expect(plan.routes).toHaveLength(1)
     expect(plan.routes[0]).toMatchObject({
         outputCode: "PINA-CUB-IQF", outputName: "Piña en cubos IQF", outputNameEn: "IQF pineapple chunks", routeName: "Piña en cubos IQF", sourceCode: "PINA-MD2", targetState: "frozen",
-        stages: [{ row: 2, stage: "trimming", templateCode: "MOD-1LMPRA" }, { row: 3, stage: "freezing", templateCode: "CONG-IQ1", conversionPercentage: 100 }],
+        stages: [{ row: 2, stage: "trimming", templateCode: "1LNDTA" }, { row: 3, stage: "freezing", templateCode: "MOD-1PIQ1A" }],
         freightPerPound: 0.02, inputQuantityPounds: 10000,
         costs: [
             { row: 2, category: "packaging", conceptName: "Bolsa 40 lb", costBasis: "per_unit", amount: 0.85, poundsPerUnit: 40 },
@@ -74,7 +76,7 @@ test("a route without additional costs only needs its freight row", async () => 
 test("each problem points to its sheet, row and column", async () => {
     const workbook = await pineapple()
     add(workbook, PRODUCTION_SHEETS.sources, [["pina-md2", "Repetida", "Fruta", 0.1, 40], ["BAN", "Banano", "Tubérculo", 0.1, 40], ["COCO", "Coco", "Fruta", null, 40]])
-    add(workbook, PRODUCTION_SHEETS.capacities, [["PINA-MD2", "MOD-1LMPRA", "Recorte", "Materia prima", 900], ["PINA-MD2", "MOD-1LMPRA", "Pelado", "Materia prima", 0]])
+    add(workbook, PRODUCTION_SHEETS.capacities, [["1LNDTA", "pina-cub-iqf", 900], ["1PIQ1A", "", 0]])
     add(workbook, PRODUCTION_SHEETS.routes, [
         ["PINA-CUB-IQF", "Otro nombre", "", "", "", "", "Lavado", "MOD-1LMPRA", null],
         ["PINA-JUGO", "Jugo", "", "", "PINA-MD2", "Semielaborado", "Proceso", "MOD-1LMPRA", 120],
@@ -88,9 +90,8 @@ test("each problem points to its sheet, row and column", async () => {
         `${PRODUCTION_SHEETS.sources}:4:list`,
         `${PRODUCTION_SHEETS.sources}:5:required`,
         `${PRODUCTION_SHEETS.capacities}:4:duplicateCapacity`,
-        `${PRODUCTION_SHEETS.capacities}:5:list`,
+        `${PRODUCTION_SHEETS.capacities}:5:required`,
         `${PRODUCTION_SHEETS.routes}:4:groupMismatch`,
-        `${PRODUCTION_SHEETS.routes}:5:conversion`,
         `${PRODUCTION_SHEETS.costs}:4:costsWithoutRoute`,
         `${PRODUCTION_SHEETS.costs}:5:poundsRequired`,
     ]))
@@ -139,9 +140,18 @@ test("a percentage between 0 and 1 without the % sign is rejected as a likely fr
     expect(keys(plan).filter(key => key.endsWith("percentFraction"))).toEqual([
         `${PRODUCTION_SHEETS.sources}:2:percentFraction`,
         `${PRODUCTION_SHEETS.sources}:3:percentFraction`,
-        `${PRODUCTION_SHEETS.routes}:2:percentFraction`,
     ])
     expect(plan.sources.map(source => [source.input.code, source.input.yieldPercentage])).toEqual([["EXPLICITA", 0.45], ["COMPLETA", 45]])
+})
+
+test("a workbook from before keeps loading: the old Conversión (%) column of Rutas is ignored", async () => {
+    const workbook = await template()
+    workbook.getWorksheet(PRODUCTION_SHEETS.routes)!.getRow(1).getCell(ROUTE_COLUMNS.length + 1).value = "Conversión (%)"
+    add(workbook, PRODUCTION_SHEETS.routes, [["MANGO-CUB", "Mango en cubos", "", "", "MANGO-TA", "Congelado", "Recorte", "1LMPRA", 45]])
+    add(workbook, PRODUCTION_SHEETS.costs, [["MANGO-CUB", 0]])
+    const plan = planProductionWorkbook(workbook)
+    expect(plan.issues).toEqual([])
+    expect(plan.routes[0].stages).toEqual([{ row: 2, stage: "trimming", templateCode: "1LMPRA" }])
 })
 
 test("readNumber accepts currency text and percentages exactly", () => {

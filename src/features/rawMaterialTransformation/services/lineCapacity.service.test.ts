@@ -1,82 +1,89 @@
 jest.mock("../../../database/connection", () => ({ __esModule: true, default: { transaction: jest.fn(), query: jest.fn(), escape: (value: string) => `'${value}'` } }))
-jest.mock("../models/TransformationLineCapacity.model", () => ({ __esModule: true, default: { findByPk: jest.fn(), findOne: jest.fn(), create: jest.fn(), findAndCountAll: jest.fn() } }))
+jest.mock("../models/LineSkuCapacity.model", () => ({ __esModule: true, default: { findByPk: jest.fn(), findOne: jest.fn(), findAll: jest.fn(), create: jest.fn(), findAndCountAll: jest.fn() } }))
 jest.mock("../models/TransformationConfiguration.model", () => ({ __esModule: true, default: { findAll: jest.fn() } }))
 jest.mock("../models/LaborTemplate.model", () => ({ __esModule: true, default: { findByPk: jest.fn() } }))
 jest.mock("../models/LaborTemplateLine.model", () => ({ __esModule: true, default: {} }))
-jest.mock("../models/UnprocessedRawMaterial.model", () => ({ __esModule: true, default: { findByPk: jest.fn() } }))
 jest.mock("./transformationHistory", () => ({ acquireTransformationWriteLock: jest.fn() }))
 jest.mock("./transformationRecalculation.service", () => ({ recalculateAffectedTransformations: jest.fn() }))
 import sequelize from "../../../database/connection"
-import TransformationLineCapacity from "../models/TransformationLineCapacity.model"
+import LineSkuCapacity from "../models/LineSkuCapacity.model"
 import TransformationConfiguration from "../models/TransformationConfiguration.model"
 import LaborTemplate from "../models/LaborTemplate.model"
-import UnprocessedRawMaterial from "../models/UnprocessedRawMaterial.model"
 import { acquireTransformationWriteLock } from "./transformationHistory"
 import { recalculateAffectedTransformations } from "./transformationRecalculation.service"
 import { lineCapacityService as service } from "./lineCapacity.service"
 
 const m = (fn: unknown) => fn as jest.Mock
 const transaction = { id: "tx" }
+const extras: Record<string, unknown> = { skuName: "PIÑA MD2 CONGELADA CHUNKS", skuKind: "processed", transformationCount: 2 }
 const stored = (values: Record<string, unknown> = {}) => ({
-    id: 9, unprocessedRawMaterialId: 3, templateId: 1, stage: "trimming", inputState: "washed", capacityLbPerHour: "350.0000", isActive: true, revision: 1, updatedAt: new Date(0),
-    source: { id: 3, code: "MP-PINA-G", displayName: "Piña grande" }, template: { id: 1, code: "REC-AM", displayName: "Recorte AM", isActive: true, line: { displayName: "Recorte", shift: "AM" } },
-    get: () => 2, update: jest.fn(), ...values,
+    id: 9, templateId: 1, skuCode: "PCS1020102", capacityLbPerHour: "2200.0000", isPrimary: false, isActive: true, revision: 1, updatedAt: new Date(0),
+    template: { id: 1, code: "MOD-1PIQ1A", displayName: "LINEA DIRECTA IQF1 AM PROCESO", isActive: true, line: { code: "1PIQ1A", displayName: "LINEA DIRECTA IQF1 AM PROCESO", shift: "AM" } },
+    get: (key: string) => extras[key], update: jest.fn(async function (this: Record<string, unknown>, values: Record<string, unknown>) { Object.assign(this, values) }), ...values,
 })
-const input = { unprocessedRawMaterialId: 3, templateId: 1, stage: "trimming" as const, inputState: "washed" as const, capacityLbPerHour: 350, isActive: true }
+const input = { templateId: 1, skuCode: "PCS1020102", capacityLbPerHour: 2200, isPrimary: false, isActive: true }
 beforeEach(() => {
     jest.resetAllMocks()
     m(sequelize.transaction).mockImplementation(async operation => operation(transaction))
-    m(UnprocessedRawMaterial.findByPk).mockResolvedValue({ id: 3, code: "MP-PINA-G" })
-    m(LaborTemplate.findByPk).mockResolvedValue({ id: 1, code: "REC-AM", isActive: true, line: { isActive: true } })
-    m(TransformationLineCapacity.findOne).mockResolvedValue(null)
-    m(TransformationLineCapacity.create).mockResolvedValue({ ...stored(), id: 9 })
-    m(TransformationLineCapacity.findByPk).mockResolvedValue(stored())
+    m(LaborTemplate.findByPk).mockResolvedValue({ id: 1, code: "MOD-1PIQ1A", isActive: true, line: { isActive: true } })
+    m(LineSkuCapacity.findOne).mockResolvedValue(null)
+    m(LineSkuCapacity.findAll).mockResolvedValue([])
+    m(LineSkuCapacity.create).mockResolvedValue({ ...stored(), id: 9 })
+    m(LineSkuCapacity.findByPk).mockResolvedValue(stored())
     m(TransformationConfiguration.findAll).mockResolvedValue([])
     m(recalculateAffectedTransformations).mockResolvedValue([{}, {}])
 })
 
-test("creates one row per source, template and stage, takes the transformation lock first and adopts it in existing transformations", async () => {
-    const result = await service.create(input, 7)
+test("creates one row per line (template) and SKU, takes the transformation lock first and adopts it in existing transformations", async () => {
+    const result = await service.create({ ...input, skuCode: " pcs1020102 " }, 7)
     expect(acquireTransformationWriteLock).toHaveBeenCalledWith(transaction)
-    expect(TransformationLineCapacity.create).toHaveBeenCalledWith({ ...input, revision: 1, updatedByUserId: 7 }, { transaction })
-    expect(recalculateAffectedTransformations).toHaveBeenCalledWith(expect.objectContaining({ kind: "line_capacity", capacityId: 9, sourceId: 3, templateId: 1, stage: "trimming", previousCapacityLbPerHour: null }), { userId: 7, transaction })
-    expect(result).toMatchObject({ id: 9, capacityLbPerHour: 350, source: { code: "MP-PINA-G" }, template: { code: "REC-AM", lineName: "Recorte" }, transformationCount: 2, recalculatedTransformations: 2 })
+    // El código de SKU se guarda en mayúsculas y sin espacios.
+    expect(LineSkuCapacity.create).toHaveBeenCalledWith({ ...input, revision: 1, updatedByUserId: 7 }, { transaction })
+    expect(recalculateAffectedTransformations).toHaveBeenCalledWith({ kind: "line_capacity", capacityId: 9, templateId: 1, skuCode: "PCS1020102", previousCapacityLbPerHour: null }, { userId: 7, transaction })
+    expect(result).toMatchObject({ id: 9, skuCode: "PCS1020102", skuName: "PIÑA MD2 CONGELADA CHUNKS", skuKind: "processed", capacityLbPerHour: 2200,
+        template: { code: "MOD-1PIQ1A", lineCode: "1PIQ1A" }, transformationCount: 2, recalculatedTransformations: 2 })
 })
-test("rejects duplicates, unknown sources and unavailable templates", async () => {
-    m(TransformationLineCapacity.findOne).mockResolvedValue({ id: 1 })
-    await expect(service.create(input, 7)).rejects.toMatchObject({ statusCode: 409, key: "errors.transformation_line_capacity_exists" })
-    m(TransformationLineCapacity.findOne).mockResolvedValue(null)
+test("rejects duplicates and unavailable templates", async () => {
+    m(LineSkuCapacity.findOne).mockResolvedValue({ id: 1 })
+    await expect(service.create(input, 7)).rejects.toMatchObject({ statusCode: 409, key: "errors.transformation_line_capacity_exists", params: { template: "MOD-1PIQ1A", sku: "PCS1020102" } })
+    m(LineSkuCapacity.findOne).mockResolvedValue(null)
     m(LaborTemplate.findByPk).mockResolvedValue({ isActive: true, line: { isActive: false } })
     await expect(service.create(input, 7)).rejects.toMatchObject({ key: "errors.transformation_template_unavailable" })
-    m(UnprocessedRawMaterial.findByPk).mockResolvedValue(null)
-    await expect(service.create(input, 7)).rejects.toMatchObject({ key: "errors.transformation_source_not_found" })
-    expect(TransformationLineCapacity.create).not.toHaveBeenCalled()
+    expect(LineSkuCapacity.create).not.toHaveBeenCalled()
 })
 test("editing the lb/h increments the revision and recalculates with the previous value in the history", async () => {
     const row = stored()
-    m(TransformationLineCapacity.findByPk).mockResolvedValue(row)
-    const result = await service.update(9, { inputState: "washed", capacityLbPerHour: 400, isActive: true, expectedVersion: 1 }, 7)
-    expect(row.update).toHaveBeenCalledWith({ inputState: "washed", capacityLbPerHour: 400, isActive: true, revision: 2, updatedByUserId: 7 }, { transaction })
-    expect(recalculateAffectedTransformations).toHaveBeenCalledWith(expect.objectContaining({ previousCapacityLbPerHour: 350, previousInputState: "washed" }), { userId: 7, transaction })
+    m(LineSkuCapacity.findByPk).mockResolvedValue(row)
+    const result = await service.update(9, { capacityLbPerHour: 2500, isPrimary: false, isActive: true, expectedVersion: 1 }, 7)
+    expect(row.update).toHaveBeenCalledWith({ capacityLbPerHour: 2500, isPrimary: false, isActive: true, revision: 2, updatedByUserId: 7 }, { transaction })
+    expect(recalculateAffectedTransformations).toHaveBeenCalledWith(expect.objectContaining({ previousCapacityLbPerHour: 2200, skuCode: "PCS1020102" }), { userId: 7, transaction })
     expect(result.recalculatedTransformations).toBe(2)
 })
 test("stale versions and unchanged values write nothing", async () => {
     const row = stored()
-    m(TransformationLineCapacity.findByPk).mockResolvedValue(row)
-    await expect(service.update(9, { inputState: "washed", capacityLbPerHour: 400, isActive: true, expectedVersion: 5 }, 7)).rejects.toMatchObject({ statusCode: 409 })
-    expect((await service.update(9, { inputState: "washed", capacityLbPerHour: 350, isActive: true, expectedVersion: 1 }, 7)).recalculatedTransformations).toBe(0)
+    m(LineSkuCapacity.findByPk).mockResolvedValue(row)
+    await expect(service.update(9, { capacityLbPerHour: 2500, isPrimary: false, isActive: true, expectedVersion: 5 }, 7)).rejects.toMatchObject({ statusCode: 409 })
+    expect((await service.update(9, { capacityLbPerHour: 2200, isPrimary: false, isActive: true, expectedVersion: 1 }, 7)).recalculatedTransformations).toBe(0)
     expect(row.update).not.toHaveBeenCalled()
     expect(recalculateAffectedTransformations).not.toHaveBeenCalled()
 })
-test("never leaves an active configuration without throughput or without the conversion its new measurement state needs", async () => {
-    m(TransformationConfiguration.findAll).mockResolvedValue([
-        { displayName: "Piña grande → cuadrado", targetState: "frozen", stages: [{ stage: "trimming", templateId: 1, conversionPercentage: 45 }] },
-        { displayName: "Piña grande → rodaja", targetState: "frozen", stages: [{ stage: "trimming", templateId: 1 }] },
-    ])
-    await expect(service.update(9, { inputState: "washed", capacityLbPerHour: 350, isActive: false, expectedVersion: 1 }, 7))
-        .rejects.toMatchObject({ key: "errors.transformation_line_capacity_in_use", params: { names: "Piña grande → cuadrado, Piña grande → rodaja" } })
-    await expect(service.update(9, { inputState: "trimmed", capacityLbPerHour: 350, isActive: true, expectedVersion: 1 }, 7))
-        .rejects.toMatchObject({ key: "errors.transformation_line_capacity_conversion_missing", params: { names: "Piña grande → rodaja" } })
-    // Medida en el estado de salida: 100 %, ninguna necesita % propio.
-    await expect(service.update(9, { inputState: "frozen", capacityLbPerHour: 350, isActive: true, expectedVersion: 1 }, 7)).resolves.toMatchObject({ recalculatedTransformations: 2 })
+test("marking the primary line clears it on the other lines of the same SKU without recalculating", async () => {
+    const row = stored(), other = stored({ id: 10, templateId: 2, isPrimary: true, revision: 4 })
+    m(LineSkuCapacity.findByPk).mockResolvedValue(row)
+    m(LineSkuCapacity.findAll).mockResolvedValue([other])
+    await service.update(9, { capacityLbPerHour: 2200, isPrimary: true, isActive: true, expectedVersion: 1 }, 7)
+    expect(row.update).toHaveBeenCalledWith(expect.objectContaining({ isPrimary: true, revision: 2 }), { transaction })
+    expect(m(LineSkuCapacity.findAll).mock.calls[0][0].where).toMatchObject({ skuCode: "PCS1020102", isPrimary: true })
+    expect(other.update).toHaveBeenCalledWith({ isPrimary: false, revision: 5, updatedByUserId: 7 }, { transaction })
+    expect(recalculateAffectedTransformations).not.toHaveBeenCalled()
+})
+test("never leaves an active route without throughput", async () => {
+    m(TransformationConfiguration.findAll).mockResolvedValue([{ displayName: "Piña MD2 → chunks" }, { displayName: "Piña MD2 → chunks IQF3" }])
+    await expect(service.update(9, { capacityLbPerHour: 2200, isPrimary: false, isActive: false, expectedVersion: 1 }, 7))
+        .rejects.toMatchObject({ key: "errors.transformation_line_capacity_in_use", params: { names: "Piña MD2 → chunks, Piña MD2 → chunks IQF3" } })
+    // Busca las rutas por su SKU de salida y la plantilla.
+    const query = m(TransformationConfiguration.findAll).mock.calls[0][0].where
+    const where = JSON.stringify(Object.getOwnPropertySymbols(query).map(symbol => query[symbol]))
+    expect(where).toContain("targetCode")
+    expect(where).toContain("'PCS1020102'")
 })

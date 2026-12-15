@@ -6,7 +6,7 @@ jest.mock("../models/TransformationExchangeRate.model", () => ({ __esModule: tru
 jest.mock("../models/LaborTemplate.model", () => ({ __esModule: true, default: { findByPk: jest.fn() } }))
 jest.mock("../models/LaborTemplateLine.model", () => ({ __esModule: true, default: {} }))
 jest.mock("../models/LaborTemplateRevision.model", () => ({ __esModule: true, default: { findOne: jest.fn() } }))
-jest.mock("./lineCapacityLookup", () => ({ ...jest.requireActual("./lineCapacityLookup"), capacitiesForSource: jest.fn() }))
+jest.mock("./lineCapacityLookup", () => ({ ...jest.requireActual("./lineCapacityLookup"), capacitiesForSku: jest.fn() }))
 
 import type { Transaction } from "sequelize"
 import RawMaterialTransformation from "../models/RawMaterialTransformation.model"
@@ -17,7 +17,7 @@ import LaborTemplateRevision from "../models/LaborTemplateRevision.model"
 import { resolveTransformationOperation } from "./transformationOperation.service"
 import { transformationOperationSchema, type TransformationOperationInput } from "../schemas/transformationOperation.schema"
 import { calculateTransformation } from "./rawMaterialTransformationCalculation"
-import { capacitiesForSource } from "./lineCapacityLookup"
+import { capacitiesForSku } from "./lineCapacityLookup"
 
 const mock = (fn: unknown) => fn as jest.Mock
 const transaction = {} as Transaction
@@ -32,7 +32,7 @@ const configurationBase = { id: 1, revision: 1, displayName: "Config", sourceCod
 let capacities = new Map<string, { id: number; revision: number; inputState: string; capacityLbPerHour: number; isActive: boolean }>()
 function withCatalog<T extends FixtureConfiguration>(rows: T[]) {
     capacities = new Map()
-    rows.forEach(row => row.stages.forEach(stage => capacities.set(`${stage.templateId}:${stage.stage}`,
+    rows.forEach(row => row.stages.forEach(stage => capacities.set(`${stage.templateId}`,
         { id: 100 + stage.templateId, revision: 1, inputState: stage.inputState, capacityLbPerHour: stage.capacityLbPerHour, isActive: true })))
     return rows.map(row => ({ ...row, stages: row.stages.map(({ inputState: _state, capacityLbPerHour: _capacity, ...reference }) => reference) }))
 }
@@ -40,7 +40,7 @@ let configuration = withCatalog([configurationBase])[0]
 beforeEach(() => {
     jest.resetAllMocks()
     configuration = withCatalog([configurationBase])[0]
-    mock(capacitiesForSource).mockImplementation(async () => capacities)
+    mock(capacitiesForSku).mockImplementation(async () => capacities)
     mock(TransformationConfiguration.findByPk).mockResolvedValue(configuration)
     mock(TransformationExchangeRate.findByPk).mockResolvedValue({ revision: 1, gtqPerUsd: "8.000000000000", rateDate: "2026-01-01", source: "Synthetic" })
     mock(LaborTemplate.findByPk).mockResolvedValue({ id: 10, revision: 1, code: "RMP", displayName: "Reception", isActive: true, hourlyCostGtq: "1454.123456789012", line: { isActive: true } })
@@ -48,6 +48,8 @@ beforeEach(() => {
 })
 test("resolves authoritative cost with the throughput of the line capacity catalog", async () => {
     const result = await resolveTransformationOperation(operation, transaction, 45)
+    // El rendimiento se busca por plantilla y SKU de salida de la ruta, no por el origen.
+    expect(capacitiesForSku).toHaveBeenCalledWith("OUT", "frozen", transaction)
     expect(result.stages[0]).toMatchObject({ hourlyCostGtq: "1454.123456789012", inputState: "raw_material", capacityLbPerHour: 18000, conversionPercentage: 45,
         baseCapacityLbPerHour: 18000, baseConversionPercentage: 45, equivalentLbPerHour: 8100, capacityId: 110, capacityRevision: 1 })
 })
@@ -55,8 +57,8 @@ test("lb/h are never adjusted manually: a different value is a stale catalog ver
     await expect(resolveTransformationOperation({ ...operation, stages: [{ ...operation.stages[0], capacityLbPerHour: 20000 }] }, transaction, 45)).rejects.toMatchObject({ statusCode: 409 })
 })
 test("a stage without an active throughput in the catalog is rejected instead of inventing one", async () => {
-    capacities.set("10:reception", { ...capacities.get("10:reception")!, isActive: false })
-    await expect(resolveTransformationOperation(operation, transaction, 45)).rejects.toMatchObject({ key: "errors.transformation_line_capacity_missing", params: { template: "RMP", source: "RAW" } })
+    capacities.set("10", { ...capacities.get("10")!, isActive: false })
+    await expect(resolveTransformationOperation(operation, transaction, 45)).rejects.toMatchObject({ key: "errors.transformation_line_capacity_missing", params: { template: "RMP", sku: "OUT" } })
     capacities.clear()
     await expect(resolveTransformationOperation(operation, transaction, 45)).rejects.toMatchObject({ key: "errors.transformation_line_capacity_missing" })
 })
@@ -187,7 +189,7 @@ describe("tunnel template energy", () => {
         expect(result.quantitySnapshot?.stages[0].estimatedHours).toBeCloseTo(1, 10)
     })
     test("energy follows the tunnel hours: slower tunnel, same kW, higher cost per pound", async () => {
-        capacities.set("21:freezing", { ...capacities.get("21:freezing")!, capacityLbPerHour: 2200 / 1.5 })
+        capacities.set("21", { ...capacities.get("21")!, capacityLbPerHour: 2200 / 1.5 })
         const snapshot = await resolveTransformationOperation({ ...operation, stages: [{ ...tunnel, capacityLbPerHour: 2200 / 1.5 }] }, transaction, 45)
         // 376.96 kW × 1.5 h = 565.44 kWh × 1.39723975 = Q 790.06 ÷ 2,200 lb = Q 0.3591/lb
         expect(snapshot.stages[0].energyCostGtqPerPound).toBeCloseTo(790.05524424 / 2200, 10)
